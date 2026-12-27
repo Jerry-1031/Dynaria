@@ -1,0 +1,556 @@
+{
+  "version": "1.0",
+  "description": "Dynamix 顶流现代手感精英正例池（源自 Jerry-1031/Dyffusion 社区代表谱参考与 Xenokega 现代高难精选，用于高难手感精英 SFT 收口与 DPO Chosen）",
+  "sources": [
+    "Jerry-1031/Dyffusion selected_maps.txt",
+    "Xenokega modern charts"
+  ],
+  "elite_charts": [
+    {
+      "id": "#1f1e33(#002671)__GIGA",
+      "title": "#1f1e33",
+      "charter": "#002671",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "1116(うぶげ)__GIGA",
+      "title": "1116",
+      "charter": "うぶげ",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "9TH5IN(s1vpx vs. ED7A)__GIGA",
+      "title": "9TH5IN",
+      "charter": "s1vpx vs. ED7A",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "[PRAW](Dynamite Chart Team [SCEND])__GIGA",
+      "title": "[PRAW]",
+      "charter": "Dynamite Chart Team \"[SCEND]\"",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "[PRAW](Dynamite Chart Team [SCEND])__HARD",
+      "title": "[PRAW]",
+      "charter": "Dynamite Chart Team \"[SCEND]\"",
+      "diff": "HARD10",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Alb(AX [albus])__MEGA",
+      "title": "Alb",
+      "charter": "AX [albus]",
+      "diff": "MEGA13",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Angel's Salad(AxEradaS)__GIGA",
+      "title": "Angel's Salad",
+      "charter": "AxEradaS",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Asterisk(Bridge)__GIGA",
+      "title": "Asterisk",
+      "charter": "Bridge",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "BabeL ~Grand Story~(D4RK)__GIGA",
+      "title": "BabeL ~Grand Story~",
+      "charter": "D4RK",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "BabeL ~Grand Story~(D4RK)__MEGA",
+      "title": "BabeL ~Grand Story~",
+      "charter": "D4RK",
+      "diff": "MEGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Climax(Bridge)__GIGA",
+      "title": "Climax",
+      "charter": "Bridge",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Climax(Bridge)__HARD",
+      "title": "Climax",
+      "charter": "Bridge",
+      "diff": "HARD9",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Dreadnought(PlaT1nuM)__GIGA",
+      "title": "Dreadnought",
+      "charter": "PlaT1nuM",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Dreadnought(PlaT1nuM)__MEGA",
+      "title": "Dreadnought",
+      "charter": "PlaT1nuM",
+      "diff": "MEGA11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Emptiness(Bridge)__GIGA",
+      "title": "Emptiness",
+      "charter": "Bridge",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Emptiness(Bridge)__HARD",
+      "title": "Emptiness",
+      "charter": "Bridge",
+      "diff": "HARD11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Khionos TiARA(Bridge)__HARD",
+      "title": "Khionos TiARA",
+      "charter": "Bridge",
+      "diff": "HARD11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Khionos TiARA(Bridge)__MEGA",
+      "title": "Khionos TiARA",
+      "charter": "Bridge",
+      "diff": "MEGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "L.F.O(Dew_C resurrected as Ceres_)__GIGA",
+      "title": "L.F.O",
+      "charter": "Dew_C resurrected as Ceres*",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "L.F.O(Dew_C resurrected as Ceres_)__MEGA",
+      "title": "L.F.O",
+      "charter": "Dew_C resurrected as Ceres*",
+      "diff": "MEGA13",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Melusia(whitestars × ZeeSIRO feat. Likey)__GIGA",
+      "title": "Melusia",
+      "charter": "whitestars × ZeeSIRO feat. Likey",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Melusia(whitestars × ZeeSIRO feat. Likey)__HARD",
+      "title": "Melusia",
+      "charter": "whitestars × ZeeSIRO feat. Likey",
+      "diff": "HARD10",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Melusia(whitestars × ZeeSIRO feat. Likey)__MEGA",
+      "title": "Melusia",
+      "charter": "whitestars × ZeeSIRO feat. Likey",
+      "diff": "MEGA11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Polacro(再瞬山刀 (TangScend+Syarcheun))__MEGA",
+      "title": "Polacro",
+      "charter": "再瞬山刀 (TangScend+Syarcheun)",
+      "diff": "MEGA13",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Primeval Texture(JKy)__GIGA",
+      "title": "Primeval Texture",
+      "charter": "JKy",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Quaint Echo(arcuit, Player)__GIGA",
+      "title": "Quaint Echo",
+      "charter": "arcuit, Player",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Quaint Echo(arcuit, Player)__HARD",
+      "title": "Quaint Echo",
+      "charter": "arcuit, Player",
+      "diff": "HARD10",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Quaint Echo(arcuit, Player)__MEGA",
+      "title": "Quaint Echo",
+      "charter": "arcuit, Player",
+      "diff": "MEGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Rampage(Mineral)__GIGA",
+      "title": "Rampage",
+      "charter": "Mineral",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "scualee(AxEradaS)__GIGA",
+      "title": "scualee",
+      "charter": "AxEradaS",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Traveler ~stand aloof~(TangScend+ZeeSIRO)__GIGA",
+      "title": "Traveler ~stand aloof~",
+      "charter": "TangScend+ZeeSIRO",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Traveler ~stand aloof~(TangScend+ZeeSIRO)__HARD",
+      "title": "Traveler ~stand aloof~",
+      "charter": "TangScend+ZeeSIRO",
+      "diff": "HARD11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Traveler ~stand aloof~(TangScend+ZeeSIRO)__MEGA",
+      "title": "Traveler ~stand aloof~",
+      "charter": "TangScend+ZeeSIRO",
+      "diff": "MEGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Ultimate Weapon pt.2(月刊ScendRez)__HARD",
+      "title": "Ultimate Weapon pt.2",
+      "charter": "月刊ScendRez",
+      "diff": "HARD11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Ultimate Weapon pt.2(月刊ScendRez)__MEGA",
+      "title": "Ultimate Weapon pt.2",
+      "charter": "月刊ScendRez",
+      "diff": "MEGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Urania(Dynamite Chart Team AxEradaS as Uranus)__GIGA",
+      "title": "Urania",
+      "charter": "Dynamite Chart Team \"AxEradaS as Uranus\"",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "WE ARE HARDCORE(再瞬山刀 (Syarcheun+TangScend))__GIGA",
+      "title": "WE ARE HARDCORE",
+      "charter": "再瞬山刀 (Syarcheun+TangScend)",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "WE ARE HARDCORE(再瞬山刀 (Syarcheun+TangScend))__HARD",
+      "title": "WE ARE HARDCORE",
+      "charter": "再瞬山刀 (Syarcheun+TangScend)",
+      "diff": "HARD11",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "World Vanquisher(TangScend)__HARD",
+      "title": "World Vanquisher",
+      "charter": "TangScend",
+      "diff": "HARD10",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "World Vanquisher(TangScend)__MEGA",
+      "title": "World Vanquisher",
+      "charter": "TangScend",
+      "diff": "MEGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "Xperanza(Dew_C)__GIGA",
+      "title": "Xperanza",
+      "charter": "Dew_C",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "ΣXMaquina(D4RK)__GIGA",
+      "title": "ΣX:Maquina",
+      "charter": "D4RK",
+      "diff": "GIGA15",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "ニニ(Team HotS)__GIGA",
+      "title": "ニニ",
+      "charter": "Team HotS",
+      "diff": "GIGA14",
+      "source": "Jerry_selected"
+    },
+    {
+      "id": "[c]The Daybreak Will Never Come Again__GIGA",
+      "title": "The Daybreak Will Never Come Again",
+      "charter": "Xenokega",
+      "diff": "GIGA",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G12]ALL!!__GIGA",
+      "title": "ALL!!",
+      "charter": "Xenokega",
+      "diff": "GIGA",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G14-R]Shore in the Rain - Antistar__G14",
+      "title": "Shore in the Rain",
+      "charter": "Xenokega",
+      "diff": "G14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G14]The Chariot ~REVIIVAL~__GIGA14",
+      "title": "The Chariot ~REVIIVAL~",
+      "charter": "Xenokega",
+      "diff": "GIGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]BREaK! BREaK! BREaK!__GIGA15",
+      "title": "BREaK! BREaK! BREaK!",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]DESTRUCTION 3,2,1__GIGA15",
+      "title": "DESTRUCTION 3,2,1",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]Dèfandour__GIGA",
+      "title": "Dèfandour",
+      "charter": "Xenokega",
+      "diff": "GIGA",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]MAGGOD - DJ Myosuke feat.つぐ__GIGA15",
+      "title": "MAGGOD",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]Straight into the lights - Cosmograph__GIGA",
+      "title": "Straight into the lights",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]Theatore Creatore - Toby Fox & かめりあ__GIGA",
+      "title": "Theatore Cretore",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]Unlimited Hyperlink__GIGA15",
+      "title": "Unlimited Hyperlink",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]Vulcanus__GIGA",
+      "title": "Vulcānus",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[G15]躯樹の墓守 - 隣の庭は青い(庭師+Aoi)__GIGA",
+      "title": "躯樹の墓守",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M13]IluPG - Aoi__MEGA",
+      "title": "IluPG",
+      "charter": "Xenokega",
+      "diff": "MEGA13",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M13]惊涛落日（Official Vers.） - Platix_Zhang__M13",
+      "title": "惊涛落日（Official Vers.）",
+      "charter": "Xenokega",
+      "diff": "M13",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M14,G14]ViRTUS - kiro__G14",
+      "title": "ViRTUS",
+      "charter": "Xenokega",
+      "diff": "G14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M14,G14]ViRTUS - kiro__M14",
+      "title": "ViRTUS",
+      "charter": "Xenokega",
+      "diff": "M14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M14]AstrøNotes. - MisoilePunch♪___MAP_MISOILEPUNCH  - ASTRØNOTES.  [オンゲキSUMMER PLUS]_M 2024-03-09 19_49_23",
+      "title": "MisoilePunch  - AstrøNotes.  [オンゲキSUMMER PLUS]",
+      "charter": "Xenokega",
+      "diff": "_MAP_MISOILEPUNCH  - ASTRØNOTES.  [オンゲキSUMMER PLUS]_M 2024-03-09 19_49_23",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M14]Luminescence__MEGA14",
+      "title": "Luminescence",
+      "charter": "Xenokega",
+      "diff": "MEGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M14]mystique as iris - かねこちはる__MEGA14",
+      "title": "mystique as iris",
+      "charter": "Xenokega",
+      "diff": "MEGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M14]廻星リィンカーネイト・ノヴァ - Halv__MEGA",
+      "title": "廻星リィンカーネイト・ノヴァ",
+      "charter": "Xenokega",
+      "diff": "MEGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M15]Astral - Titan Chaos__MEGA15",
+      "title": "Astral",
+      "charter": "Xenokega",
+      "diff": "MEGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M15]Distorted Fate - Sakuzyo__MEGA15",
+      "title": "Distorted Fate",
+      "charter": "Xenokega",
+      "diff": "MEGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M15]Swan Song - void(Mournfinale)__MEGA",
+      "title": "Swan Song",
+      "charter": "Xenokega",
+      "diff": "MEGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M15]彩 - MisoilePunch♪__MEGA",
+      "title": "彩",
+      "charter": "Xenokega",
+      "diff": "MEGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M16]Re：End of a Dream__MEGA16",
+      "title": "Re：End of a Dream",
+      "charter": "Xenokega",
+      "diff": "MEGA16",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[M6-R]第六感 - Reol__MEGA6",
+      "title": "第六感",
+      "charter": "Xenokega",
+      "diff": "MEGA6",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[N6,H11,G15]LIMBO - Mori†__GIGA",
+      "title": "LIMBO",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "[N6,H11,G15]LIMBO - Mori†__HARD",
+      "title": "LIMBO",
+      "charter": "Xenokega",
+      "diff": "HARD11",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "A  Philosophical Wanderer(Xenokega)__GIGA",
+      "title": "A  Philosophical Wanderer",
+      "charter": "Xenokega",
+      "diff": "GIGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "A  Philosophical Wanderer(Xenokega)__HARD",
+      "title": "A  Philosophical Wanderer",
+      "charter": "Xenokega",
+      "diff": "HARD9",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "A  Philosophical Wanderer(Xenokega)__MEGA",
+      "title": "A  Philosophical Wanderer",
+      "charter": "Xenokega",
+      "diff": "MEGA12",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "Bloody Marquis(Xenokega as Vampire Marquix)__MEGA",
+      "title": "Bloody Marquis",
+      "charter": "Xenokega as Vampire Marquix",
+      "diff": "MEGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "Eternal Dream(Xenokega)__GIGA",
+      "title": "Eternal Dream",
+      "charter": "Xenokega",
+      "diff": "GIGA14",
+      "source": "Xenokega_modern"
+    },
+    {
+      "id": "You are the Miserable(Xenokega as _苦难陈述者_)__GIGA",
+      "title": "You are the Miserable",
+      "charter": "Xenokega as \"苦难陈述者\"",
+      "diff": "GIGA15",
+      "source": "Xenokega_modern"
+    }
+  ]
+}

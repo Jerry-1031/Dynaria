@@ -1,0 +1,26 @@
+# 核心深度学习框架（建议根据本机 CUDA 版本按 PyTorch 官网命令先安装 torch 与 torchaudio）
+# 示例（CUDA 12.8）：pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+torch>=2.4.0
+torchaudio>=2.4.0
+
+# 音频分离、语义表征与 MIDI 引导
+demucs>=4.1.0
+transformers>=4.45.0
+librosa>=0.10.2
+soundfile>=0.12.1
+onnxruntime>=1.19.0
+basic-pitch>=0.4.0
+pretty-midi>=0.2.10
+
+# 数值计算、训练与评估
+numpy>=1.26.0
+scipy>=1.13.0
+scikit-learn>=1.5.0
+einops>=0.8.0
+tqdm>=4.66.0
+pyyaml>=6.0.0
+matplotlib>=3.8.0
+openpyxl>=3.1.0
+
+# 可选 Web 界面（app.py）
+gradio>=5.0.0

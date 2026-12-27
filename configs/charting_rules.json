@@ -1,0 +1,38 @@
+{
+  "version": "1.0",
+  "community_iron_rules": {
+    "two_finger_mandatory_below_mega": {
+      "enabled": true,
+      "applies_to_difficulties": ["CASUAL", "NORMAL", "HARD"],
+      "max_difficulty_level_mandatory": 10.9,
+      "rule": "CASUAL/NORMAL/HARD（MEGA以下）绝对不写多指谱，必须保证两根手指（1左+1右）全局100%绝对有解。",
+      "constraints": {
+        "max_concurrent_fingers_all_faces": 2,
+        "max_chord_size": 2,
+        "hold_occupies_finger": true,
+        "forbid_hand_crossing": true
+      }
+    },
+    "mega_giga_finger_policy": {
+      "applies_to_difficulties": ["MEGA", "GIGA", "TERA"],
+      "default_mode": "two_finger",
+      "allow_multi_finger_opt_in": true,
+      "rule": "MEGA与GIGA默认也可走双指谱，仅在明确启用多指模式时允许3指及以上配置。"
+    },
+    "future_side_face_two_finger_rule": {
+      "rule": "后续阶段三加入左右侧面后，左/正/右三面共享两根手指：双指模式下，同一时刻三面在按长条数 + 新增并发音符数总和必须 ≤ 2。",
+      "pinch_seam_note": "dy系音游支持掐缝与叠判（同面相邻极近的2键可单指点缝全收），因此部分Hard谱允许存在可单指掐缝的3押，反整活筛查与有效手指数统计应按同面单指覆盖聚类计数。"
+    },
+    "vocal_and_side_switching_heuristics": {
+      "source": "社区谱师实测反馈",
+      "vocal_sampling_rule": "看真实混音响度占比：vocal在混音中响度高时才采vocal，背景弱人声不强采。",
+      "vocal_face_routing_rule": "人声乐句通常正面起手，出现明显音高跳变/拔高/转音时切侧面做空间强调。"
+    }
+  },
+  "next_gen_feature_backlog": [
+    "true_mix_stem_dominance_4d: 四轨真实混音响度占比 (stem_rms_raw / mix_rms_raw)，解决各轨独立P99归一化把微弱背景人声放大成满响度的问题",
+    "sidechain_invariant_pitch_flux: 对other与vocals轨做逐帧L2归一化频谱/Chroma余弦跳变与F0音高差，同时免疫电子乐Sidechain抽吸假起音、找回被压低音量的真16分Lead，并为阶段三提供『明显音高变化切侧面』触发信号",
+    "grid_div_96: 下一代阶段一大重训升级至1/96网格，原生统一覆盖1/16、1/32、1/12与1/24",
+    "bar_level_motif_and_2bar_variation: 2小节旋律自相似度 + 工整构型原语（左锚右旋/对称镜像/等差楼梯）条件化锁轨"
+  ]
+}

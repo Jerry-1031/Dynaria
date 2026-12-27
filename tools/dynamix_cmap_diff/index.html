@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dynamix CMap 谱面多版本可视化对比工具</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部主栏 -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-badge">DX</div>
+        <div>
+          <h1 class="brand-title">Dynamix CMap 谱面多版本可视化对比工具</h1>
+          <p class="brand-subtitle">本地离线解析 · 多轨横向卷帘对比 · 自动差异体检与高清导出</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="inline-field" title="导出图片顶部总标题">
+          <span>导出标题</span>
+          <input id="exportTitleInput" type="text" value="Dynamix CMap 谱面多版本对比图" placeholder="请输入导出图标题" />
+        </label>
+        <label class="inline-field" title="导出分辨率倍率">
+          <span>清晰度</span>
+          <select id="exportScaleSelect">
+            <option value="2" selected>高清（2x，约 192 DPI）</option>
+            <option value="3">超清（3x，印刷级）</option>
+          </select>
+        </label>
+        <button id="exportPngBtn" class="btn btn-primary" disabled>导出高清对比图（PNG）</button>
+      </div>
+    </header>
+
+    <!-- 消息提示条 -->
+    <div id="toastBar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+    <!-- 主体布局 -->
+    <div class="workspace">
+      <!-- 左侧控制栏 -->
+      <aside class="sidebar">
+        <!-- 文件上传 -->
+        <section class="card">
+          <div class="card-header">
+            <h2>1. 导入谱面（2~4 份）</h2>
+            <span id="chartCountBadge" class="badge">0 / 4</span>
+          </div>
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="拖拽或点击上传 Dynamix xml 谱面文件">
+            <div class="drop-icon">📂</div>
+            <div class="drop-title">拖拽 .xml 文件到这里，或点击选择</div>
+            <div class="drop-hint">纯本地解析，不上传任何数据；支持同时选入 2~4 份</div>
+            <input id="fileInput" type="file" accept=".xml,text/xml,application/xml" multiple hidden />
+          </div>
+          <div id="versionList" class="version-list"></div>
+          <div id="warningBox" class="warning-box hidden"></div>
+        </section>
+
+        <!-- 视图与对齐选项 -->
+        <section class="card">
+          <div class="card-header">
+            <h2>2. 对齐与显示设置</h2>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">时间对齐基准</div>
+            <div class="segmented" role="radiogroup" aria-label="时间对齐基准">
+              <button type="button" class="seg-btn active" data-align="bar">小节坐标对齐</button>
+              <button type="button" class="seg-btn" data-align="sec">绝对秒数对齐</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">落键面显示</div>
+            <div class="segmented" role="radiogroup" aria-label="落键面显示">
+              <button type="button" class="seg-btn active" data-sides="all">显示侧面</button>
+              <button type="button" class="seg-btn" data-sides="front">仅看正面</button>
+            </div>
+          </div>
+
+          <div class="control-group toggle-row">
+            <label class="switch-label" for="highlightDiffToggle">
+              <span>高亮差异音符（漏采/误采）</span>
+              <input id="highlightDiffToggle" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div class="control-group" id="toleranceGroup">
+            <div class="control-label">差异高亮判定容差</div>
+            <div class="segmented" role="radiogroup" aria-label="差异高亮判定容差">
+              <button type="button" class="seg-btn active" data-tol="strict">严格 ±30ms</button>
+              <button type="button" class="seg-btn" data-tol="loose">宽松 ±80ms</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 对比段管理 -->
+        <section class="card">
+          <div class="card-header">
+            <h2>3. 对比小节段（最多 4 段）</h2>
+            <span id="segmentCountBadge" class="badge">1 / 4</span>
+          </div>
+
+          <div class="segment-quick-actions">
+            <button id="findHotspotsBtn" class="btn btn-accent btn-sm" disabled>一键定位前 4 热点段</button>
+            <button id="addSegmentBtn" class="btn btn-secondary btn-sm">+ 添加对比段</button>
+          </div>
+
+          <div id="segmentControlsList" class="segment-controls-list"></div>
+          <p class="helper-text">导出 PNG 时会把当前列表中全部 1~4 个对比段上下平铺合并为一张高清长图。</p>
+        </section>
+      </aside>
+
+      <!-- 右侧主内容区 -->
+      <main class="main-content">
+        <!-- 图例栏 -->
+        <section class="legend-bar">
+          <div class="legend-title">图例说明：</div>
+          <div class="legend-items">
+            <span class="legend-item"><i class="glyph glyph-circle" style="background:#22d3ee"></i>正面 蓝键（NORMAL）</span>
+            <span class="legend-item"><i class="glyph glyph-square" style="background:#f43f5e"></i>正面 红滑键（CHAIN）</span>
+            <span class="legend-item"><i class="glyph glyph-hold"></i>正面 长条（HOLD）</span>
+            <span class="legend-item"><i class="glyph glyph-tri-up" style="border-bottom-color:#fb7185"></i>左侧 滑键/MIXER</span>
+            <span class="legend-item"><i class="glyph glyph-tri-up" style="border-bottom-color:#38bdf8"></i>左侧 蓝键/PAD</span>
+            <span class="legend-item"><i class="glyph glyph-tri-down" style="border-top-color:#a78bfa"></i>右侧 蓝键/PAD</span>
+            <span class="legend-item"><i class="glyph glyph-tri-down" style="border-top-color:#fbbf24"></i>右侧 长条/HOLD</span>
+            <span class="legend-item"><i class="glyph glyph-fp"></i>误采（多出）</span>
+            <span class="legend-item"><i class="glyph glyph-fn"></i>漏采（基准缺失）</span>
+          </div>
+        </section>
+
+        <!-- 空状态 -->
+        <section id="emptyState" class="empty-state">
+          <div class="empty-icon">🎛️</div>
+          <h2>请导入至少 2 份 Dynamix `.xml` 谱面文件</h2>
+          <p>导入后可直观对比多版本正面与侧轨布局、自动计算 ±30ms/±80ms 对齐 F1、一键定位差异最大的 4 个 8 小节热点段，并导出高分辨率多段 PNG 对比图。</p>
+          <button id="emptyUploadBtn" class="btn btn-primary">选择 .xml 谱面文件</button>
+        </section>
+
+        <!-- 卷帘面板容器 -->
+        <section id="panelsContainer" class="panels-container hidden"></section>
+
+        <!-- 自动差异体检面板 -->
+        <section id="diagnosticsSection" class="card diagnostics-card hidden">
+          <div class="card-header diagnostics-header">
+            <div>
+              <h2>自动差异体检面板</h2>
+              <p class="card-subtitle">基于当前导入的谱面自动统计结构指标、对齐精度、细分密度与每 8 小节差异明细</p>
+            </div>
+            <div class="tabs" role="tablist">
+              <button class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">谱面概览与结构</button>
+              <button class="tab-btn" data-tab="alignment" role="tab" aria-selected="false">全曲对齐与细分</button>
+              <button class="tab-btn" data-tab="windows" role="tab" aria-selected="false">每 8 小节明细</button>
+            </div>
+          </div>
+
+          <div id="tabOverview" class="tab-panel active"></div>
+          <div id="tabAlignment" class="tab-panel"></div>
+          <div id="tabWindows" class="tab-panel"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 悬浮详情提示框 -->
+  <div id="noteTooltip" class="note-tooltip hidden" role="tooltip"></div>
+
+  <script src="js/parser.js"></script>
+  <script src="js/metrics.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

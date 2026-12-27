@@ -1,0 +1,179 @@
+# Dynaria
+
+**面向 Dynamix / Dynamite 社区的三面统一 AI 辅助写谱框架与全音游可迁移训练方法论（V1.1.5）**
+
+> *Dynaria = Dynamix + Aria（咏叹调）*——将 Dynamix 独有的正面 + 左/右三面下落视作「双手协同演奏的统一乐器」，提供从音频特征提取、数据去重质检、两阶段三面联合训练、DPO 手感偏好对齐到端到端 XML 谱面生成的完整开源管线。
+
+---
+
+## 核心特性
+
+1. **三面统一联合建模（`UnifiedOnsetV11`，14.06M 参数）**
+   - 一次前向同步预测正面（蓝/红/黄、同拍 Tap+Hold 混押、长条体、多押、`+1/32` 红滑键头）与左/右双侧（`PAD` / `MIXER` / `MULTI` 键型、长条体、5 槽位、5 档动态键宽），辅以并集采音头（`F∪L∪R`）彻底解决「侧面独奏被当正面空拍误罚」问题。
+   - **独立 `null_scalar_emb` 真实 CFG**：修复零向量外推陷阱，实现定数、密度、并发指力的单调可控。
+   - **虚拟 `1.5x BPM` 三连音双通道 + 拍级 `MeterHead` 门控**：在 `1/48` 网格上与 ONNX Basic Pitch MIDI 协同，精准接管真实 `1/12` 三连音乐句而不破坏直拍段。
+2. **感知侧板无轨自回归排键 + DPO 手感对齐（`FrontLayoutTransformer V1.1`，5.00M 参数）**
+   - 将左右侧板实时占手状态编码为 8 维条件向量（`side_cond`）直接注入阶段二自回归 Transformer，使正面每一颗音符的左右手分配与横坐标从生成之初就与左右侧板原生避让协调（盲测原生避让率 `90.1%`，DPO 偏好胜率 `88.1%`）。
+3. **声学特征与零偏移漂移管线（81 维四轨 + MERT + 28 维宏特征）**
+   - Demucs 四轨分离（Drums / Bass / Vocals / Other），每轨提取 81 维特征（64 维 log-mel、半步池化瞬态、RMS、双分辨率 Chroma、真实混音响度占比、相对分贝与起音微偏移）。
+   - 叠加 `MERT-v1-95M` 线性插值表征与 28 维乐句自相似（1/2/4 小节）及 Build-Up 宏特征。
+   - **特征对齐与 XML Offset 解耦**：推理时自动将 Demucs 特征采样锚定到真实瞬态峰（消除 MP3 编码填充偏移），导出 XML 时严格保留用户设定的 `m_timeOffset`。
+4. **Dynamix 专属玩法机制优化**
+   - **MIXER 音高/频谱质心驱动「防放置大滑轨」**：打破离散槽位居中塌缩，将左/右 MIXER 展开至全轨 `[0.45, 4.55]` 顺滑大斜扫/V 形折返/蛇形波浪，实测单指原地不动（AFK）命中率从 `91.5%` 降至 `38.5%`。
+   - **正面 CHAIN「按住不抬手顺滑」与尾杀 Tap 减负**：保留高密尾杀中的强拍双押与前序蓝键楼梯，将过密高速单蓝流顺同一斜率无缝转化为 `Tap → Chain` 蓝起红滑，兼顾采音完整性与手感爽度。
+5. **跨音游社区可迁移方法论**
+   - 完整技术设计、踩坑复盘与向 Phigros / Arcaea / 4K / CHUNITHM / Malody 等音游迁移的指南详见 [docs/METHODOLOGY.md](docs/METHODOLOGY.md)。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    A["输入音频 (MP3/WAV/OGG)"] --> B["Demucs 4-Stems (81维/轨)<br/>+ MERT-v1-95M + 28维宏特征<br/>+ Basic Pitch MIDI"]
+    B --> C["阶段一：UnifiedOnsetV11<br/>(TCN + BiGRU + 真实CFG + MeterHead)"]
+    C --> D["三面联合骨架解码<br/>正面骨架 + 左右 PAD/MIXER 防放置滑轨"]
+    D -->|"8维实时侧板占手 side_cond"| E["阶段二：FrontLayoutTransformer V1.1<br/>(事件级自回归 + DPO 手感对齐)"]
+    E --> F["CHAIN 机制精修 & 尾杀蓝起红滑<br/>+ 三面物理体检"]
+    F --> G["导出标准 Dynamix CMap XML"]
+```
+
+---
+
+## 盲测基准（V1.1.5，严格 MERT 音频指纹跨曲去重）
+
+| 模型阶段 | 验证集规模（纯盲测） | 核心指标 |
+| :--- | :--- | :--- |
+| **阶段一 通用底模**（`v11_unified_best.pt`） | 176 谱（`±22ms` 严格容差） | 正面 F1 `74.45%`（P `68.6%` / R `81.3%`），并集 F1 `80.14%`，键宽 ±1 `88.35%` |
+| **阶段一 GIGA 14–15 专精**（`v11_unified_giga1415.pt`） | 74 谱（均定数 `14.71`，`±22ms`） | 正面 F1 **`78.13%`**（P `73.4%` / R `83.5%`），并集 F1 **`82.40%`** |
+| **阶段二 感知侧板排键**（`v11_layout_best.pt`） | 173 谱 | 左右手准确率 `82.9%`，Chain F1 `99.2%`，DPO 胜率 **`88.1%`**，原生避让率 **`90.1%`** |
+| **端到端标杆实测（《恶果》210 BPM）** | 对照谱师精修版（`±22ms`） | 全曲 F1 **`82.78%`**（P **`85.61%`** / R `80.14%`），Drop 2A 达 **`93.90%`** |
+
+---
+
+## 环境安装
+
+推荐使用 Python `3.10+` 与支持 CUDA 的 PyTorch 环境：
+
+```bash
+git clone https://github.com/PurpleDuck810/Dynaria.git
+cd Dynaria
+
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# Linux / macOS:
+# source .venv/bin/activate
+
+# 1. 按本机 CUDA 版本安装 PyTorch（示例为 CUDA 12.8）
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+
+# 2. 安装项目依赖
+pip install -r requirements.txt
+```
+
+---
+
+## 预训练权重（Hugging Face 即将发布）
+
+> 本仓库仅托管源代码、配置模板与训练方法论，不含版权音频与大体积 `.pt` 权重。
+> 预训练权重（`v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt`、`reb_diff_estimator.pt`）后续将统一发布至 Hugging Face，下载后放入 `models/` 目录即可直接推理。
+
+---
+
+## 快速推理（端到端生成 Dynamix XML）
+
+```bash
+python scripts/generate_v11.py \
+  --input path/to/song.mp3 \
+  --output outputs/MySong_GIGA145.xml \
+  --title "My Song" \
+  --bpm 190 \
+  --difficulty 14.5 \
+  --left-region MIXER \
+  --right-region PAD \
+  --enable-midi \
+  --max-fingers 4 \
+  --max-chord 3
+```
+
+常用参数说明：
+- `--difficulty`：目标定数（`>= 13.5` 自动路由至 GIGA 14–15 专精权重）。
+- `--left-region` / `--right-region`：侧板类型，支持 `PAD` / `MIXER` / `MULTI` / `NONE`。
+- `--offset`：手动指定 XML 偏移（秒）；省略时自动检测，且内部自动将 Demucs 特征与真实瞬态对齐。
+- `--enable-midi`：启用 ONNX Basic Pitch 旋律/贝斯引导与虚拟 `1.5x` 三连音通道。
+- `--max-fingers` / `--max-chord`：总并发手指上限与正面最大多押数。
+
+生成后可运行物理与手感体检脚本：
+
+```bash
+python scripts/validate_xml.py outputs/MySong_GIGA145.xml
+```
+
+---
+
+## 从零训练管线（复现与社区自训）
+
+如果你希望使用自有/已授权谱面数据集复现或适配其他定数/风格：
+
+```bash
+# 1. 准备数据：将谱面压缩包放入 data/raw/，按需配置 configs/exclude_charts.json 与 dpo_negative_charts.json（参考 .example.json）
+
+# 2. 提取 V1.1 81维四轨声学特征与标签（自动折半倍速卷轴 BPM、精确校正 m_timeOffset）
+python scripts/preprocess_v11.py
+
+# 3. 提取 MERT-v1-95M 音乐表征（写入 data/mert/）
+python scripts/extract_mert.py
+
+# 4. 训练阶段一：三面统一底模（自动执行 MERT 跨曲去重切分与 ons_lift 质量门控）
+python scripts/train_v11_unified.py
+
+# 5. （可选）微调阶段一 GIGA 14–15 专精权重（启用 +1/32 红滑键预测头）
+python scripts/finetune_v11_giga1415.py
+
+# 6. 训练阶段二：感知侧板无轨自回归排键 + DPO 偏好对齐
+python scripts/train_v11_layout.py
+```
+
+---
+
+## 目录结构
+
+```text
+Dynaria/
+├── src/
+│   ├── model_v11_unified.py     # 阶段一：三面统一联合架构 (TCN + BiGRU + 真实CFG)
+│   ├── model_v04_layout.py      # 阶段二：感知侧板事件级自回归 Transformer
+│   ├── front_features.py        # MERT 线性插值对齐 + 28维乐句自相似与宏观特征
+│   ├── midi_side.py             # ONNX Basic Pitch MIDI 引导与真三连音小节校验
+│   ├── side_decode.py           # 三面联合物理约束解码 + MIXER 防放置动态滑轨引擎
+│   ├── onset_refine.py          # 采音精修、乐句双押防复读、正面 CHAIN 与尾杀减负
+│   ├── pattern_grammar.py       # 乐句织体语法规划与 Build-Up 蓄力识别
+│   ├── difficulty_estimator.py  # Reb / Explode 小数定数预测体检模型
+│   └── chart_parser.py          # Dynamix CMap XML 解析器
+├── scripts/
+│   ├── preprocess_v11.py        # V1.1 数据预处理、倍速 BPM 折叠与偏移精确对齐
+│   ├── train_v11_unified.py     # 阶段一三面统一底模训练（含 MERT 去重与黄金盲测）
+│   ├── finetune_v11_giga1415.py # GIGA 14–15 专精微调（含 +1/32 红滑键头）
+│   ├── train_v11_layout.py      # 阶段二感知侧板排键 + 侧板碰撞惩罚 DPO 训练
+│   ├── generate_v11.py          # 端到端 V1.1.5 统一推理生成器
+│   └── validate_xml.py          # 生成谱面并发指力/重叠/三明治物理质检脚本
+├── configs/                     # 规则配置、排除清单与脱敏 DPO 示例模板
+├── docs/
+│   └── METHODOLOGY.md           # 面向全音游社区的架构设计与训练方法论白皮书
+├── CREDITS.md                   # 协助者与社区致谢
+├── requirements.txt
+└── LICENSE
+```
+
+---
+
+## 致谢（Credits）
+
+- **核心协助者**：**Xenokega**、**jerry1031**
+- **社区支持**：感谢 **Dynamite 社区玩家与谱师** 提供的定数参考、反馈与帮助！
+- 详细署名与第三方开源组件致谢请见 [CREDITS.md](CREDITS.md)。
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，欢迎任意音游社区参考、Fork 与二次开发。

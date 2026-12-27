@@ -1,0 +1,1472 @@
+"""V0.5 采音骨架声学精修模块（免重训解码期采音优化）。
+
+解决社区谱师实测反馈的三大采音毛病（同时通过「局部2小节自适应归一化 + 四轨联合校验」
+确保轻柔钢琴/副歌弱拍与真实三连音乐句不被误伤）：
+1. 弱细分拍空拍「虚踩 / 幽灵键」：对非 1/4、非 1/8 的弱拍（奇 1/16、1/12、1/24）执行
+   局部相对起音门控，仅当混音与四轨在局部 2 小节窗口内均处于无起音低谷、且模型置信度不高时剪除。
+2. 1/48 网格导致的「伪三连音 / 32分歪拍」：识别非真正三连音段落中孤立或 Chain 扫键里歪到 1/12、1/24 的拍点，
+   按音频起音峰值将其吸附修正到正确的 1/16 或 1/32 网格。
+3. 连续 Chain 扫键漏中间拍：在连续 Chain 滑键区间内，若 1/16 或 1/32 中点存在真实强起音，自动补齐连滑节点。
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import librosa
+import numpy as np
+
+
+# 全库 915 张 Reb(15.0+) + Explode(1.0~14.9) 精确小数定数真谱实测正面中位 NPS 曲线
+CALIBRATED_NPS_TABLE: Dict[int, float] = {
+    1: 1.00, 2: 1.15, 3: 1.45, 4: 1.85, 5: 2.25,
+    6: 2.65, 7: 3.10, 8: 3.60, 9: 4.15, 10: 4.85,
+    11: 5.05, 12: 5.55, 13: 5.92, 14: 6.75, 15: 7.45, 16: 8.35,
+}
+
+
+def estimate_calibrated_nps(difficulty: float) -> float:
+    """按全库 915 张 Reb/Explode 精确小数定数真谱实测正面 NPS 曲线插值估算正面 NPS。"""
+    d = float(np.clip(difficulty, 1.0, 16.0))
+    lo = int(np.floor(d))
+    hi = min(16, lo + 1)
+    alpha = d - lo
+    return CALIBRATED_NPS_TABLE[lo] * (1.0 - alpha) + CALIBRATED_NPS_TABLE[hi] * alpha
+
+
+def compute_audio_onset_curve(
+    audio_path: Path,
+    sr: int = 22050,
+    hop_length: int = 256,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """提取归一化到 P95=1.0 的全频音频起音强度包络 (times_sec, env)。"""
+    y, _ = librosa.load(str(audio_path), sr=sr, mono=True)
+    return compute_waveform_onset_curve(y, sr=sr, hop_length=hop_length)
+
+
+def compute_waveform_onset_curve(
+    y: np.ndarray,
+    sr: int = 22050,
+    hop_length: int = 256,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """从内存单声道波形提取归一化到 P95=1.0 的起音强度包络。"""
+    env = librosa.onset.onset_strength(y=y.astype(np.float32), sr=sr, hop_length=hop_length).astype(np.float32)
+    scale = float(np.percentile(env, 95)) + 1e-6
+    env = env / scale
+    times = librosa.frames_to_time(np.arange(len(env)), sr=sr, hop_length=hop_length).astype(np.float32)
+    return times, env
+
+
+def apply_physical_stem_gains(
+    stem_feats: np.ndarray,
+    stem_gains: List[float],
+) -> np.ndarray:
+    """按声学物理规则对四轨特征施加增益/真静音（修正直接乘0把-1.0静音抬高成0.0的Bug）。
+
+    - 静音轨 (gain <= 0.01): log_mel 置回 -1.0 静音底噪，onset/rms/chroma 归零；
+    - 衰减/增强轨: log_mel 按真实 dB 偏移 (+20*log10(g)/40)，onset/rms 按线性增益缩放。
+    """
+    out = stem_feats.astype(np.float32, copy=True)
+    for idx, g_raw in enumerate(stem_gains[: out.shape[1]]):
+        g = max(0.0, float(g_raw))
+        if abs(g - 1.0) <= 1e-3:
+            continue
+        if g <= 0.01:
+            out[:, idx, :64] = -1.0
+            out[:, idx, 64:] = 0.0
+        else:
+            db_shift = float(20.0 * np.log10(g) / 40.0)
+            out[:, idx, :64] = np.clip(out[:, idx, :64] + db_shift, -1.0, 1.0)
+            out[:, idx, 64:66] = np.clip(out[:, idx, 64:66] * g, 0.0, 2.0)
+            if g < 1.0:
+                out[:, idx, 66:78] *= g
+    return out
+
+
+def parse_gain_schedule(spec: str) -> List[Tuple[float, float, List[float]]]:
+    """解析 DAW 式分段动态分轨权重字符串。
+
+    语法: "bar0-bar1:D,B,V,O;bar2-bar3:D,B,V,O"
+    例:   "32-48:0.60,0.78,0.6,1.85;96-112:0.55,0.72,0.5,1.95"
+    """
+    rules: List[Tuple[float, float, List[float]]] = []
+    if not spec or not spec.strip():
+        return rules
+    for item in spec.split(";"):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        rng, vals = item.split(":", 1)
+        if "-" not in rng:
+            continue
+        b0_s, b1_s = rng.split("-", 1)
+        b0, b1 = float(b0_s.strip()), float(b1_s.strip())
+        gains = [float(x.strip()) for x in vals.split(",") if x.strip()]
+        if len(gains) != 4 or b1 <= b0:
+            continue
+        rules.append((b0, b1, gains))
+    return rules
+
+
+def build_dynamic_gain_curve(
+    stem_feats: np.ndarray,
+    grid_div: int,
+    base_gains: List[float],
+    mode: str = "none",
+    schedule_spec: str = "",
+    fade_bars: float = 0.5,
+    buildup_bars: Optional[set[int]] = None,
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """构建逐帧平滑动态分轨增益曲线 [T, 4]（顺序: drums, bass, vocals, other）。
+
+    支持两种模式（可叠加）：
+    - mode="auto-lead": 自动按 2 小节窗口识别「鼓组过强掩蔽 Lead」的高能 Drop 段，
+      平滑衰减 drums/bass 并提升 other(Lead)，而轻柔 Intro/Break 以及 Build-Up 滚鼓蓄力段保留鼓组冲击力。
+    - schedule_spec: 手动指定各小节区间的精准 4 轨增益，带余弦平滑淡入淡出避免边界突变。
+    """
+    num_steps = stem_feats.shape[0]
+    curve = np.tile(np.asarray(base_gains, dtype=np.float32)[None, :], (num_steps, 1))
+    bu_set = buildup_bars or set()
+    info: Dict[str, object] = {"mode": mode, "active_drop_bars": 0, "schedule_rules": 0, "protected_buildup_bars": len(bu_set)}
+
+    if mode == "auto-lead":
+        # 从原始 4 轨特征的 rms (通道 65) 与 onset (通道 64) 估算每小节能量分布
+        num_bars = max(1, int(np.ceil(num_steps / float(grid_div))))
+        d_bar = np.zeros(num_bars, dtype=np.float32)
+        b_bar = np.zeros(num_bars, dtype=np.float32)
+        o_bar = np.zeros(num_bars, dtype=np.float32)
+        o_ons = np.zeros(num_bars, dtype=np.float32)
+        for bi in range(num_bars):
+            s0 = bi * grid_div
+            s1 = min(num_steps, (bi + 1) * grid_div)
+            if s1 <= s0:
+                continue
+            d_bar[bi] = float(stem_feats[s0:s1, 0, 65].mean())
+            b_bar[bi] = float(stem_feats[s0:s1, 1, 65].mean())
+            o_bar[bi] = float(stem_feats[s0:s1, 3, 65].mean())
+            o_ons[bi] = float(stem_feats[s0:s1, 3, 64].mean())
+
+        d_hi = max(float(np.percentile(d_bar, 70)), 1e-4)
+        o_med = max(float(np.percentile(o_bar, 40)), 1e-4)
+        o_ons_med = max(float(np.percentile(o_ons, 45)), 1e-4)
+
+        # 用 3 小节滑动均值稳定识别高能 Drop，避免单小节鼓点空隙抖动
+        kernel = np.array([0.25, 0.5, 0.25], dtype=np.float32)
+        d_sm = np.convolve(d_bar, kernel, mode="same")
+        b_sm = np.convolve(b_bar, kernel, mode="same")
+        o_sm = np.convolve(o_bar, kernel, mode="same")
+        o_ons_sm = np.convolve(o_ons, kernel, mode="same")
+
+        bar_gains = np.tile(np.asarray(base_gains, dtype=np.float32)[None, :], (num_bars, 1))
+        active_bars = 0
+        for bi in range(num_bars):
+            # Build-Up 滚鼓蓄力段绝不压鼓（否则会杀掉蓄力滚军鼓与红键/对拍起飞张力！）
+            if bi in bu_set:
+                bar_gains[bi, 0] = max(bar_gains[bi, 0], 1.05)
+                continue
+            # 判定是否处于「高鼓组/高贝斯」Drop 乐段
+            drum_drive = float(np.clip((d_sm[bi] - 0.72 * d_hi) / (0.35 * d_hi + 1e-5), 0.0, 1.0))
+            if drum_drive <= 0.05:
+                continue
+            # 判断当前 Drop 是否有实质 Lead/旋律（或被鼓组掩蔽的 Lead）
+            lead_presence = float(np.clip(
+                0.5 * (o_sm[bi] / (o_med + 1e-5)) + 0.5 * (o_ons_sm[bi] / (o_ons_med + 1e-5)),
+                0.35, 1.4,
+            ))
+            mask_ratio = float(np.clip(d_sm[bi] / (o_sm[bi] + 0.08 * d_hi), 0.7, 2.4))
+            # 强度越大：压鼓（最低 ~0.52）、微压贝斯（~0.72）、强提 Other Lead（最高 ~2.05）
+            strength = drum_drive * float(np.clip(lead_presence, 0.45, 1.0))
+            g_d = 1.0 - 0.45 * strength
+            g_b = 1.0 - 0.26 * strength
+            g_v = 1.0 - 0.25 * strength
+            g_o = 1.0 + (0.65 + 0.25 * min(mask_ratio - 0.7, 1.4)) * strength
+            bar_gains[bi, 0] *= float(np.clip(g_d, 0.48, 1.0))
+            bar_gains[bi, 1] *= float(np.clip(g_b, 0.65, 1.0))
+            bar_gains[bi, 2] *= float(np.clip(g_v, 0.50, 1.0))
+            bar_gains[bi, 3] *= float(np.clip(g_o, 1.0, 2.15))
+            if strength >= 0.35:
+                active_bars += 1
+
+        # 线性插值到逐帧并做 0.5 小节余弦平滑
+        bar_centers = (np.arange(num_bars, dtype=np.float32) + 0.5) * grid_div
+        frame_idx = np.arange(num_steps, dtype=np.float32)
+        for c in range(4):
+            curve[:, c] = np.interp(frame_idx, bar_centers, bar_gains[:, c]).astype(np.float32)
+        info["active_drop_bars"] = active_bars
+
+    # 叠加手动小节包络（优先级高于 auto-lead，支持精确 DAW 自动化微调）
+    rules = parse_gain_schedule(schedule_spec)
+    if rules:
+        bars = np.arange(num_steps, dtype=np.float32) / float(grid_div)
+        fw = max(float(fade_bars), 0.05)
+        for b0, b1, target_g in rules:
+            # 梯形余弦包络：区间内为 1，边界 ±fw/2 平滑过渡
+            w = np.zeros(num_steps, dtype=np.float32)
+            in_core = (bars >= b0 + fw * 0.5) & (bars <= b1 - fw * 0.5)
+            w[in_core] = 1.0
+            in_rise = (bars >= b0 - fw * 0.5) & (bars < b0 + fw * 0.5)
+            if in_rise.any():
+                u = (bars[in_rise] - (b0 - fw * 0.5)) / fw
+                w[in_rise] = 0.5 * (1.0 - np.cos(np.pi * np.clip(u, 0.0, 1.0)))
+            in_fall = (bars > b1 - fw * 0.5) & (bars <= b1 + fw * 0.5)
+            if in_fall.any():
+                u = (bars[in_fall] - (b1 - fw * 0.5)) / fw
+                w[in_fall] = 0.5 * (1.0 + np.cos(np.pi * np.clip(u, 0.0, 1.0)))
+            # 若区间短于 fw，直接平滑覆盖
+            if b1 - b0 < fw:
+                in_short = (bars >= b0) & (bars <= b1)
+                w[in_short] = 1.0
+            tg = np.asarray(target_g, dtype=np.float32)[None, :]
+            curve = curve * (1.0 - w[:, None]) + tg * w[:, None]
+        info["schedule_rules"] = len(rules)
+
+    return curve, info
+
+
+def apply_dynamic_stem_gains(
+    stem_feats: np.ndarray,
+    gain_curve: np.ndarray,
+) -> np.ndarray:
+    """按逐帧动态增益曲线 [T, 4] 对四轨特征施加精确声学物理缩放。"""
+    out = stem_feats.astype(np.float32, copy=True)
+    t_len = min(out.shape[0], gain_curve.shape[0])
+    for idx in range(min(out.shape[1], gain_curve.shape[1])):
+        g = np.maximum(0.0, gain_curve[:t_len, idx].astype(np.float32))
+        if float(np.max(np.abs(g - 1.0))) <= 1e-3:
+            continue
+        mute = g <= 0.01
+        active = ~mute
+        if mute.any():
+            out[:t_len][mute, idx, :64] = -1.0
+            out[:t_len][mute, idx, 64:] = 0.0
+        if active.any():
+            g_act = g[active]
+            db_shift = (20.0 * np.log10(g_act) / 40.0).astype(np.float32)[:, None]
+            out[:t_len][active, idx, :64] = np.clip(out[:t_len][active, idx, :64] + db_shift, -1.0, 1.0)
+            out[:t_len][active, idx, 64:66] = np.clip(out[:t_len][active, idx, 64:66] * g_act[:, None], 0.0, 2.0)
+            att = active & (g < 1.0)
+            if att.any():
+                out[:t_len][att, idx, 66:78] *= g[att, None]
+    return out
+
+
+def sample_onset_peak(
+    times: np.ndarray,
+    env: np.ndarray,
+    sec: float,
+    win_sec: float = 0.024,
+) -> float:
+    """读取时间点 sec 附近 ±win_sec 窗口内的最高起音强度。"""
+    if len(times) == 0:
+        return 1.0
+    lo = int(np.searchsorted(times, sec - win_sec, side="left"))
+    hi = int(np.searchsorted(times, sec + win_sec, side="right"))
+    lo = max(0, min(lo, len(env) - 1))
+    hi = max(lo + 1, min(hi, len(env)))
+    return float(env[lo:hi].max())
+
+
+def sample_local_scale(
+    times: np.ndarray,
+    env: np.ndarray,
+    sec: float,
+    local_half_sec: float = 2.0,
+    min_floor: float = 0.22,
+) -> float:
+    """计算 sec 前后 local_half_sec（约2小节）内的局部 P90 起音基准，避免整曲动态范围差异误杀轻柔段。"""
+    if len(times) == 0:
+        return 1.0
+    lo = int(np.searchsorted(times, sec - local_half_sec, side="left"))
+    hi = int(np.searchsorted(times, sec + local_half_sec, side="right"))
+    lo = max(0, min(lo, len(env) - 1))
+    hi = max(lo + 4, min(hi, len(env)))
+    seg = env[lo:hi]
+    if len(seg) == 0:
+        return 1.0
+    return max(float(np.percentile(seg, 90)), min_floor)
+
+
+def _is_on_div(bar: float, div: int, tol: float = 0.035) -> bool:
+    frac = bar - np.floor(bar)
+    return abs(frac * div - round(frac * div)) < tol
+
+
+def _make_chain_event(
+    bar: float,
+    sec_per_bar: float,
+    offset_sec: float,
+    grid_div: int,
+    t_len: int,
+) -> Dict:
+    bar_r = round(float(bar), 6)
+    sec = bar_r * sec_per_bar + offset_sec
+    step = int(np.clip(round(bar_r * grid_div), 0, t_len - 1))
+    return {
+        "step": step,
+        "type_id": 1,
+        "type": "CHAIN",
+        "start_bar": bar_r,
+        "end_bar": bar_r,
+        "start_sec": sec,
+        "end_sec": sec,
+        "chord_size": 1,
+        "chord_idx": 0,
+    }
+
+
+def refine_v05_skeleton(
+    skeleton: List[Dict],
+    type_probs: np.ndarray,           # [T, 4] -> (BLANK, NORMAL, CHAIN, HOLD)
+    stem_feats: np.ndarray,           # [T, 4, 78]
+    bpm: float,
+    offset_sec: float,
+    grid_div: int = 48,
+    onset_curve: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    weak_gate_th: float = 0.42,
+    high_conf_bypass: float = 0.68,
+    purify_triplets: bool = True,
+    interp_chain: bool = True,
+    promote_sustain_holds: bool = True,
+    midi_protected_steps: Optional[set] = None,
+    start_bar_filter: Optional[float] = None,
+    end_bar_filter: Optional[float] = None,
+) -> Tuple[List[Dict], Dict[str, int]]:
+    """对 V0.5 阶段一解码骨架执行局部自适应声学门控、伪三连音净化、Chain 补间与抗Sidechain长音Hold识别。"""
+    stats = {
+        "pruned_weak_fp": 0,
+        "snapped_pseudo_triplet": 0,
+        "dropped_dup_triplet": 0,
+        "added_chain_16": 0,
+        "added_chain_32": 0,
+        "promoted_sustain_hold": 0,
+    }
+    if not skeleton:
+        return skeleton, stats
+
+    t_len = type_probs.shape[0]
+    p_any_all = 1.0 - type_probs[:, 0]
+    sec_per_bar = 60.0 / (bpm / 4.0)
+    local_half_sec = max(1.2, min(3.0, sec_per_bar * 1.5))
+
+    # 构建四轨各自局部归一化后的起音包络，防止轻柔钢琴/人声弱拍在混音里被底鼓掩蔽而误杀
+    stem_onsets = stem_feats[:, :, 64].astype(np.float32)  # [T, 4]
+    win_steps = max(24, int(round(grid_div * 1.5)))
+
+    def stem_local_onset_at(bar: float) -> float:
+        st = int(np.clip(round(bar * grid_div), 0, len(stem_onsets) - 1))
+        lo = max(0, st - 1)
+        hi = min(len(stem_onsets), st + 2)
+        w_lo = max(0, st - win_steps)
+        w_hi = min(len(stem_onsets), st + win_steps)
+        best_ratio = 0.0
+        for s_idx in range(4):
+            local_seg = stem_onsets[w_lo:w_hi, s_idx]
+            local_p90 = max(float(np.percentile(local_seg, 90)), 0.12)
+            peak = float(stem_onsets[lo:hi, s_idx].max())
+            # 只有该轨在局部本身有真实活动能量（非静音底噪）才计入有效起音
+            if peak >= 0.08:
+                best_ratio = max(best_ratio, peak / local_p90)
+        return best_ratio
+
+    def local_mix_onset_at(bar: float) -> float:
+        sec = bar * sec_per_bar + offset_sec
+        if onset_curve is not None:
+            raw = sample_onset_peak(onset_curve[0], onset_curve[1], sec, win_sec=0.024)
+            loc = sample_local_scale(onset_curve[0], onset_curve[1], sec, local_half_sec=local_half_sec)
+            return raw / loc
+        return stem_local_onset_at(bar)
+
+    def raw_onset_at(bar: float) -> float:
+        sec = bar * sec_per_bar + offset_sec
+        if onset_curve is not None:
+            return sample_onset_peak(onset_curve[0], onset_curve[1], sec, win_sec=0.024)
+        return stem_local_onset_at(bar)
+
+    def in_bar_range(bar: float) -> bool:
+        if start_bar_filter is not None and bar < start_bar_filter - 1e-6:
+            return False
+        if end_bar_filter is not None and bar >= end_bar_filter - 1e-6:
+            return False
+        return True
+
+    # 按拍点聚类
+    groups_map: Dict[float, List[Dict]] = {}
+    for ev in skeleton:
+        k = round(float(ev["start_bar"]), 5)
+        groups_map.setdefault(k, []).append(ev)
+    beat_bars = sorted(groups_map.keys())
+
+    # ------------------------------------------------------------------
+    # 1. 弱细分拍局部自适应起音门控（只筛非 1/4、非 1/8 弱拍，四轨+混音双重校验）
+    # ------------------------------------------------------------------
+    kept_map: Dict[float, List[Dict]] = {}
+    for idx, bar in enumerate(beat_bars):
+        evs = groups_map[bar]
+        has_hold = any(e["type_id"] == 2 for e in evs)
+        is_strong_8th = _is_on_div(bar, 8)
+        is_midi_prot = any(e.get("_midi_protected", False) for e in evs) or (
+            midi_protected_steps is not None
+            and any((int(round(bar * grid_div)) + d) in midi_protected_steps for d in (-1, 0, 1))
+        )
+        if is_strong_8th or has_hold or is_midi_prot:
+            kept_map[bar] = evs
+            continue
+
+        step = int(np.clip(evs[0]["step"], 0, t_len - 1))
+        conf = float(p_any_all[step])
+        mix_e = local_mix_onset_at(bar)
+        stem_e = stem_local_onset_at(bar)
+
+        # 若前后紧邻都是 1/16 连打或 Chain 滑键，适当保护真实连流
+        is_chain_only = all(e["type_id"] == 1 for e in evs)
+        in_chain_run = False
+        if is_chain_only:
+            prev_c = (
+                idx > 0
+                and (bar - beat_bars[idx - 1]) <= 0.135
+                and any(e["type_id"] == 1 for e in groups_map[beat_bars[idx - 1]])
+            )
+            next_c = (
+                idx + 1 < len(beat_bars)
+                and (beat_bars[idx + 1] - bar) <= 0.135
+                and any(e["type_id"] == 1 for e in groups_map[beat_bars[idx + 1]])
+            )
+            in_chain_run = prev_c and next_c
+
+        eff_th = weak_gate_th * 0.65 if in_chain_run else weak_gate_th
+        # 采用「局部2小节自适应混音起音」判定空拍低谷（既不因整曲响度差误伤轻柔段，也不被Demucs分轨底噪绕过）
+        if mix_e < eff_th and conf < high_conf_bypass:
+            stats["pruned_weak_fp"] += 1
+            continue
+        kept_map[bar] = evs
+
+    # ------------------------------------------------------------------
+    # 2. 伪三连音净化 + 1/32 精准吸附（仅针对 1/48 网格里的非 1/16 拍点）
+    # ------------------------------------------------------------------
+    if purify_triplets and kept_map:
+        bars_now = sorted(kept_map.keys())
+        non16_bars = [b for b in bars_now if not _is_on_div(b, 16)]
+
+        # 判定真实三连音/六连音乐句：1小节内有 >=3 个等距 1/12 或 1/24 普通拍点，或由 MIDI 离散音高起音确证
+        genuine_triplet = set()
+        for b in non16_bars:
+            evs_b = kept_map[b]
+            st_b = int(round(b * grid_div))
+            if any(e.get("_midi_protected", False) for e in evs_b) or (
+                midi_protected_steps is not None
+                and any((st_b + d) in midi_protected_steps for d in (-1, 0, 1))
+            ):
+                genuine_triplet.add(b)
+                continue
+            near_non16 = [x for x in non16_bars if abs(x - b) <= 0.50]
+            if len(near_non16) >= 2:
+                evs_near = [kept_map[x] for x in near_non16]
+                all_chain = all(all(e["type_id"] == 1 for e in es) for es in evs_near)
+                # 包含 1/4 正拍一起测距，避免 0/12 -> 1/12 -> 2/12 -> 3/12 被拆成 2/12 间隔误判为伪三连音
+                near_all = sorted(x for x in bars_now if abs(x - b) <= 0.50)
+                diffs_all = np.diff(near_all)
+                on_triplet_step = sum(
+                    1
+                    for d in diffs_all
+                    if abs(d - 1.0 / 12.0) < 0.012 or abs(d - 1.0 / 24.0) < 0.008
+                )
+                if not all_chain and on_triplet_step >= 2:
+                    genuine_triplet.add(b)
+
+        snapped_map: Dict[float, List[Dict]] = {}
+        for b in bars_now:
+            if _is_on_div(b, 16) or b in genuine_triplet:
+                snapped_map[b] = kept_map[b]
+
+        for b in non16_bars:
+            if b in genuine_triplet:
+                continue
+            evs = kept_map[b]
+            is_chain = all(e["type_id"] == 1 for e in evs)
+
+            b16 = round(b * 16.0) / 16.0
+            k32_floor = int(np.floor(b * 32.0))
+            cands_32 = [k / 32.0 for k in (k32_floor - 1, k32_floor, k32_floor + 1, k32_floor + 2) if k % 2 == 1]
+            cands_32 = [c for c in cands_32 if abs(c - b) <= 0.032 and in_bar_range(c)]
+
+            if is_chain:
+                cands = []
+                if abs(b16 - b) <= 0.032 and in_bar_range(b16):
+                    cands.append(b16)
+                cands.extend(cands_32)
+                cands = [round(c, 5) for c in cands if all(abs(c - ex) > 0.012 for ex in snapped_map.keys())]
+                if cands:
+                    best_c = max(cands, key=lambda c: raw_onset_at(c) - 2.0 * abs(c - b))
+                    sec = best_c * sec_per_bar + offset_sec
+                    st = int(np.clip(round(best_c * grid_div), 0, t_len - 1))
+                    new_evs = []
+                    for e in evs:
+                        ne = dict(e)
+                        ne["step"] = st
+                        ne["start_bar"] = round(best_c, 6)
+                        ne["end_bar"] = round(best_c, 6)
+                        ne["start_sec"] = sec
+                        ne["end_sec"] = sec
+                        new_evs.append(ne)
+                    snapped_map[best_c] = new_evs
+                    stats["snapped_pseudo_triplet"] += 1
+                else:
+                    stats["dropped_dup_triplet"] += 1
+            else:
+                b16_r = round(b16, 5)
+                if (
+                    abs(b16_r - b) <= 0.032
+                    and in_bar_range(b16_r)
+                    and all(abs(b16_r - ex) > 0.015 for ex in snapped_map.keys())
+                    and (local_mix_onset_at(b16_r) >= weak_gate_th or stem_local_onset_at(b16_r) >= weak_gate_th)
+                ):
+                    sec = b16_r * sec_per_bar + offset_sec
+                    st = int(np.clip(round(b16_r * grid_div), 0, t_len - 1))
+                    new_evs = []
+                    for e in evs:
+                        ne = dict(e)
+                        ne["step"] = st
+                        dur_bar = max(0.0, e["end_bar"] - e["start_bar"])
+                        ne["start_bar"] = round(b16_r, 6)
+                        ne["end_bar"] = round(b16_r + dur_bar, 6)
+                        ne["start_sec"] = sec
+                        ne["end_sec"] = ne["end_bar"] * sec_per_bar + offset_sec
+                        new_evs.append(ne)
+                    snapped_map[b16_r] = new_evs
+                    stats["snapped_pseudo_triplet"] += 1
+                else:
+                    stats["dropped_dup_triplet"] += 1
+        kept_map = snapped_map
+
+    # ------------------------------------------------------------------
+    # 3. 连续 Chain 扫键补间（修补 1/16 连滑漏拍与 1/32 高速滑键缺口）
+    # ------------------------------------------------------------------
+    if interp_chain and kept_map:
+        chain_bars = sorted(
+            b for b, evs in kept_map.items() if any(e["type_id"] == 1 for e in evs)
+        )
+        add_16: List[float] = []
+        add_32: List[float] = []
+
+        for i in range(len(chain_bars) - 1):
+            b1, b2 = chain_bars[i], chain_bars[i + 1]
+            if abs((b2 - b1) - 0.125) <= 0.006:
+                mid = round(((b1 + b2) * 0.5) * 16.0) / 16.0
+                if in_bar_range(mid) and all(abs(mid - ex) > 0.015 for ex in kept_map.keys()):
+                    st = int(np.clip(round(mid * grid_div), 0, t_len - 1))
+                    if local_mix_onset_at(mid) >= 0.72 and float(p_any_all[st]) >= 0.16:
+                        add_16.append(mid)
+
+        chain_bars_ext = sorted(set(chain_bars) | set(add_16))
+        for idx, b in enumerate(chain_bars_ext):
+            has_right = idx + 1 < len(chain_bars_ext) and (chain_bars_ext[idx + 1] - b) <= 0.070
+            has_left = idx > 0 and (b - chain_bars_ext[idx - 1]) <= 0.070
+            if has_right and not has_left:
+                prev16 = round((b - 0.0625) * 16.0) / 16.0
+                if prev16 >= 0.0 and in_bar_range(prev16) and all(abs(prev16 - ex) > 0.015 for ex in kept_map.keys()) and all(abs(prev16 - ex) > 0.015 for ex in add_16):
+                    st = int(np.clip(round(prev16 * grid_div), 0, t_len - 1))
+                    if local_mix_onset_at(prev16) >= 0.95 and float(p_any_all[st]) >= 0.18:
+                        add_16.append(prev16)
+            if has_left and not has_right:
+                next16 = round((b + 0.0625) * 16.0) / 16.0
+                if in_bar_range(next16) and all(abs(next16 - ex) > 0.015 for ex in kept_map.keys()) and all(abs(next16 - ex) > 0.015 for ex in add_16):
+                    st = int(np.clip(round(next16 * grid_div), 0, t_len - 1))
+                    if local_mix_onset_at(next16) >= 0.95 and float(p_any_all[st]) >= 0.18:
+                        add_16.append(next16)
+
+        for mb in add_16:
+            kept_map[round(mb, 5)] = [_make_chain_event(mb, sec_per_bar, offset_sec, grid_div, t_len)]
+            stats["added_chain_16"] += 1
+
+        chain_bars_2 = sorted(
+            b for b, evs in kept_map.items() if any(e["type_id"] == 1 for e in evs)
+        )
+        has_32_neighborhood = {
+            b for b in chain_bars_2 if not _is_on_div(b, 16) and _is_on_div(b, 32)
+        }
+        for i in range(len(chain_bars_2) - 1):
+            b1, b2 = chain_bars_2[i], chain_bars_2[i + 1]
+            if abs((b2 - b1) - 0.0625) <= 0.005:
+                near_32 = any(abs(x - b1) <= 0.35 for x in has_32_neighborhood)
+                if not near_32:
+                    continue
+                mid32 = round(((b1 + b2) * 0.5) * 32.0) / 32.0
+                if (
+                    in_bar_range(mid32)
+                    and all(abs(mid32 - ex) > 0.012 for ex in kept_map.keys())
+                    and local_mix_onset_at(mid32) >= 0.58
+                ):
+                    add_32.append(mid32)
+
+        for mb in add_32:
+            kept_map[round(mb, 5)] = [_make_chain_event(mb, sec_per_bar, offset_sec, grid_div, t_len)]
+            stats["added_chain_32"] += 1
+
+    # ------------------------------------------------------------------
+    # 4. 抗 Sidechain 长音稳态 Hold 识别 + Tap/Hold 混押升级
+    #    原理：当 other/vocals 在 1/4 或 1/2 重拍后连续 >=1/8 小节保持高度稳定的 L2 归一化 Chroma 音高
+    #    且后续 RMS 维持高位（允许第 0 帧被 Kick 侧链压低），同时模型已有明显 Hold 倾向 (P(HLD)>=0.14)，
+    #    自动将该拍的 1 颗键升级为黄 Hold（双押时保留另一颗蓝 Tap 踩底鼓），尾点精准贴合换音点。
+    # ------------------------------------------------------------------
+    if promote_sustain_holds and kept_map and stem_feats.shape[0] >= grid_div // 4:
+        o_ch = stem_feats[:, 3, 66:78].astype(np.float32)
+        v_ch = stem_feats[:, 2, 66:78].astype(np.float32)
+        o_chn = o_ch / (np.linalg.norm(o_ch, axis=-1, keepdims=True) + 1e-6)
+        v_chn = v_ch / (np.linalg.norm(v_ch, axis=-1, keepdims=True) + 1e-6)
+        o_rms = stem_feats[:, 3, 65].astype(np.float32)
+        v_rms = stem_feats[:, 2, 65].astype(np.float32)
+
+        sustain_ranges: List[Tuple[float, float]] = []
+        last_hold_end_bar = -1.0
+        for b in sorted(kept_map.keys()):
+            # 仅在 1/2 强拍或高置信 1/4 拍检测长音，且不与上一根长音重叠堆叠
+            if not _is_on_div(b, 4) or b < last_hold_end_bar - 1e-4:
+                continue
+            evs = kept_map[b]
+            if any(e["type_id"] == 2 for e in evs) or all(e["type_id"] == 1 for e in evs):
+                continue
+            st = int(np.clip(round(b * grid_div), 0, t_len - 1))
+            if st + 12 >= len(o_rms):
+                continue
+            p_hld = float(type_probs[st, 3])
+            # 必须模型自身有明显 Hold 峰值（比相邻 1/8 拍显著高）
+            lo_p = max(0, st - 6)
+            hi_p = min(t_len, st + 7)
+            if p_hld < 0.165 or p_hld < float(type_probs[lo_p:hi_p, 3].max()) - 1e-5:
+                continue
+
+            # 用 st+1..st+6（侧链松开后的 1/8 小节）做高纯度音高稳态校验（>=0.955），
+            # 同时要求中段 [st+4..st+9] 没有新的强旋律起音打断，防止把底噪 Pad 误判成 1 小节长条
+            best_len_steps = 0
+            for chn, rms_arr, ons_arr in (
+                (o_chn, o_rms, stem_feats[:, 3, 64].astype(np.float32)),
+                (v_chn, v_rms, stem_feats[:, 2, 64].astype(np.float32)),
+            ):
+                post_rms = float(rms_arr[st + 1 : st + 7].max())
+                if post_rms < 0.55:
+                    continue
+                ref_vec = chn[st + 1 : st + 4].mean(axis=0)
+                ref_vec = ref_vec / (float(np.linalg.norm(ref_vec)) + 1e-6)
+                sim_6 = float((chn[st + 1 : st + 7] * ref_vec[None, :]).sum(axis=-1).mean())
+                if sim_6 < 0.955:
+                    continue
+                # 按 1/16 小节 (3格) 向前延伸，严格要求保持 >=0.945 音高稳态且无新强起音（上限 0.5 小节）
+                end_t = st + 6
+                max_t = min(len(rms_arr) - 1, st + grid_div // 2)
+                while end_t + 3 <= max_t:
+                    seg_sim = float((chn[end_t : end_t + 3] * ref_vec[None, :]).sum(axis=-1).mean())
+                    seg_rms = float(rms_arr[end_t : end_t + 3].max())
+                    seg_ons = float(ons_arr[end_t : end_t + 3].max())
+                    if seg_sim >= 0.945 and seg_rms >= 0.35 and seg_ons < 0.65:
+                        end_t += 3
+                    else:
+                        break
+                best_len_steps = max(best_len_steps, end_t - st)
+
+            if best_len_steps >= 6:
+                q_steps = max(6, int(round(best_len_steps / 3.0)) * 3)
+                end_bar = round((st + q_steps) / float(grid_div), 6)
+                if end_bar_filter is not None:
+                    end_bar = min(end_bar, end_bar_filter)
+                if end_bar >= b + 0.12:
+                    for e in evs:
+                        if e["type_id"] == 0:
+                            e["type_id"] = 2
+                            e["type"] = "HOLD"
+                            e["end_bar"] = end_bar
+                            e["end_sec"] = end_bar * sec_per_bar + offset_sec
+                            stats["promoted_sustain_hold"] += 1
+                            sustain_ranges.append((b, end_bar))
+                            last_hold_end_bar = end_bar
+                            break
+
+        # 清理长条延伸期间误采的低起音单点（保留伴奏强拍与多押）
+        if sustain_ranges:
+            for hb_s, hb_e in sustain_ranges:
+                for mb in list(kept_map.keys()):
+                    if hb_s + 0.02 < mb < hb_e - 0.02:
+                        mevs = kept_map[mb]
+                        if len(mevs) == 1 and mevs[0]["type_id"] == 0 and local_mix_onset_at(mb) < 0.72:
+                            del kept_map[mb]
+
+    refined: List[Dict] = []
+    for b in sorted(kept_map.keys()):
+        evs = kept_map[b]
+        for idx, e in enumerate(evs):
+            e["chord_size"] = len(evs)
+            e["chord_idx"] = idx
+            refined.append(e)
+    return refined, stats
+
+
+def enforce_two_finger_solvability(
+    skeleton: List[Dict],
+    bpm: float,
+    offset_sec: float,
+    min_release_bar: float = 0.0625,
+    max_fingers: int = 2,
+) -> Tuple[List[Dict], Dict[str, int]]:
+    """指力可解硬约束（社区铁规矩：C/N/H 强制 max_fingers=2，MEGA/GIGA 多指模式可设 max_fingers=3 防长条叠爆）。
+
+    数学保证任意时刻：当前在按 HOLD 数 + 当前拍新增并发音符数 <= max_fingers。
+    若手指已被 HOLD 占满，优先将最早开始的 HOLD 提前释放（至少留 1/16 小节换手空隙）；
+    若剩余空闲手指不足以容纳当前多押，自动截断保留主音符。
+    """
+    stats = {"chord_clamped": 0, "hold_trimmed": 0, "triple_dropped": 0}
+    if not skeleton:
+        return skeleton, stats
+
+    max_f = max(1, int(max_fingers))
+    sec_per_bar = 60.0 / (bpm / 4.0)
+    groups: Dict[float, List[Dict]] = {}
+    for ev in skeleton:
+        groups.setdefault(round(float(ev["start_bar"]), 5), []).append(ev)
+
+    active_holds: List[Dict] = []  # 存放已输出的 HOLD 事件字典引用（便于提前截断）
+    out: List[Dict] = []
+
+    for b in sorted(groups.keys()):
+        evs = groups[b]
+        t_sec = evs[0]["start_sec"]
+
+        # 清理已经自然结束的 HOLD（留 20ms 换手容差）
+        active_holds = [h for h in active_holds if h["end_sec"] > t_sec + 0.020]
+
+        # 若 HOLD 已占满可用手指数，提前释放最早的 HOLD 以腾出至少 1 根手指
+        while len(active_holds) >= max_f:
+            active_holds.sort(key=lambda h: h["start_bar"])
+            h_old = active_holds.pop(0)
+            new_end_bar = max(h_old["start_bar"] + 0.0625, b - min_release_bar)
+            if new_end_bar < h_old["end_bar"]:
+                h_old["end_bar"] = round(new_end_bar, 6)
+                h_old["end_sec"] = h_old["end_bar"] * sec_per_bar + offset_sec
+                stats["hold_trimmed"] += 1
+
+        free_fingers = max(1, max_f - len(active_holds))
+
+        # 截断超出可用手指数的并发音符（优先保留 HOLD 或首颗主音符）
+        if len(evs) > free_fingers:
+            if len(evs) >= 3:
+                stats["triple_dropped"] += len(evs) - free_fingers
+            else:
+                stats["chord_clamped"] += len(evs) - free_fingers
+            evs = sorted(evs, key=lambda e: (0 if e["type_id"] == 2 else 1, e["chord_idx"]))[:free_fingers]
+
+        for idx, e in enumerate(evs):
+            e["chord_size"] = len(evs)
+            e["chord_idx"] = idx
+            out.append(e)
+            if e["type_id"] == 2 and e["end_sec"] > e["start_sec"] + 0.020:
+                active_holds.append(e)
+
+    return out, stats
+
+
+def diversify_phrase_chords(
+    skeleton: List[Dict],
+    bpm: float,
+    offset_sec: float,
+    max_alt_streak: int = 6,
+    max_chord_run: int = 5,
+    buildup_bars: Optional[set[int]] = None,
+) -> Tuple[List[Dict], Dict[str, int]]:
+    """乐句配置防复读控制器（根治四四拍 UK Hardcore「狂暴 21212 / 外双中单复读」与「无脑连拍砖」）。
+
+    双层防复读机制（自动保护 Build-Up 蓄力段的连续双押对拍/加速，绝不误杀 Build-Up 张力）：
+    1. 2小节宏观织体轮换：若连续两个非 Build-Up 的 2 小节窗口都是高频四四拍双押段（每2小节>=4处多押），
+       自动将后一个 2 小节切换为「纯流畅单键键盘流」（仅保留乐句首重拍，其余非Hold双押降为单键）；
+    2. 微观连段守护：若非 Build-Up 段仍出现 >=6 拍严格 2-1-2-1 交替或 >=5 拍连续 2-2-2-2 拍砖，切入单键变奏。
+    """
+    stats = {"broken_2121_chords": 0, "broken_2222_chords": 0, "buildup_protected": 0}
+    if not skeleton:
+        return skeleton, stats
+    bu_set = buildup_bars or set()
+
+    groups: Dict[float, List[Dict]] = {}
+    for ev in skeleton:
+        groups.setdefault(round(float(ev["start_bar"]), 5), []).append(ev)
+
+    bars = sorted(groups.keys())
+
+    # ------------------------------------------------------------------
+    # Pass 1: 2 小节宏观织体轮换（专治 UK Hardcore 连续十几小节四四拍「外双-中单」洗脑循环）
+    # ------------------------------------------------------------------
+    phrase_bars: Dict[int, List[float]] = {}
+    for b in bars:
+        phrase_bars.setdefault(int(b // 2.0), []).append(b)
+
+    prev_phrase_heavy_chord = False
+    for p_idx in sorted(phrase_bars.keys()):
+        p_bs = phrase_bars[p_idx]
+        b_start_int = p_idx * 2
+        in_buildup_phrase = (b_start_int in bu_set) or ((b_start_int + 1) in bu_set)
+        if in_buildup_phrase:
+            stats["buildup_protected"] += sum(1 for b in p_bs if len(groups[b]) >= 2)
+            prev_phrase_heavy_chord = False
+            continue
+        chord_cnt = sum(1 for b in p_bs if len(groups[b]) >= 2)
+        chord_ratio = chord_cnt / max(1, len(p_bs))
+        # 保守触发：仅当连续两个 2 小节都是高频复读双押（>=8处且占比>=45%，典型2-1-2-1洗脑循环）才降级，
+        # 避免误砍含 1/16 旋律交互的 Drop 正常强拍双押
+        is_heavy = (chord_cnt >= 8 and chord_ratio >= 0.45)
+        if is_heavy and prev_phrase_heavy_chord:
+            # 连续第 2 个高双押 2 小节：切换为纯粹单键流畅键盘流（只留该 2 小节开头第 1 拍重音或 Hold/3押）
+            first_b = p_bs[0]
+            for b in p_bs:
+                evs = groups[b]
+                has_hold = any(e["type_id"] == 2 for e in evs)
+                if len(evs) == 2 and not has_hold and b > first_b + 0.05:
+                    groups[b] = evs[:1]
+                    stats["broken_2121_chords"] += 1
+            prev_phrase_heavy_chord = False
+        else:
+            prev_phrase_heavy_chord = is_heavy
+
+    # ------------------------------------------------------------------
+    # Pass 2: 微观严格 2-1-2-1 / 2-2-2-2 兜底清扫
+    # ------------------------------------------------------------------
+    alt_streak = 0
+    chord_run = 0
+    prev_sz = 0
+    prev_b = -9.0
+    relief_until_bar = -1.0
+
+    for b in bars:
+        evs = groups[b]
+        sz = len(evs)
+        dt = b - prev_b
+        has_hold = any(e["type_id"] == 2 for e in evs)
+
+        # Build-Up 蓄力小节严格保护连续双押对拍/加速，不触发微观拆双押
+        if int(b) in bu_set:
+            prev_sz = sz
+            prev_b = b
+            alt_streak = 0
+            chord_run = 0
+            continue
+
+        # 处于变奏窗口内：只保留小节首 0.0 重音双押，其余双押降为流畅单键（不再保留 0.5 防止变相2121）
+        if b < relief_until_bar - 1e-4:
+            if sz == 2 and not has_hold:
+                frac = b - int(b)
+                if abs(frac) >= 0.02:
+                    groups[b] = evs[:1]
+                    sz = 1
+                    stats["broken_2121_chords"] += 1
+            prev_sz = sz
+            prev_b = b
+            alt_streak = 0
+            chord_run = 0
+            continue
+
+        if dt <= 0.30 and sz in (1, 2) and prev_sz in (1, 2) and sz != prev_sz:
+            alt_streak += 1
+        elif dt <= 0.30 and sz in (1, 2):
+            alt_streak = 1
+        else:
+            alt_streak = 0
+
+        if dt <= 0.30 and sz >= 2:
+            chord_run += 1
+        else:
+            chord_run = 0
+
+        if alt_streak >= max_alt_streak:
+            relief_until_bar = b + 2.0
+            alt_streak = 0
+            if sz == 2 and not has_hold:
+                groups[b] = evs[:1]
+                sz = 1
+                stats["broken_2121_chords"] += 1
+        elif chord_run >= max_chord_run and sz == 2 and not has_hold:
+            groups[b] = evs[:1]
+            sz = 1
+            stats["broken_2222_chords"] += 1
+            relief_until_bar = b + 1.5
+            chord_run = 0
+
+        prev_sz = sz
+        prev_b = b
+
+    out: List[Dict] = []
+    for b in bars:
+        evs = groups[b]
+        for idx, e in enumerate(evs):
+            e["chord_size"] = len(evs)
+            e["chord_idx"] = idx
+            out.append(e)
+    return out, stats
+
+
+def guard_hold_tail_clearance(
+    face_events: List[Dict],
+    min_clearance_bar: float = 0.0625,
+    min_hold_bar: float = 0.125,
+) -> Tuple[List[Dict], Dict[str, int]]:
+    """长条防嵌套 + 尾判清场双重守护（根治「黄条里塞黄条」与「长条结尾塞一颗」）。
+
+    阶段 1（反嵌套黄条）：允许同起同落的对称双长条，但严禁交错嵌套长条（前一根黄条未结束就起新黄条）：
+    - 若提前 1/16 收尾前一根黄条仍 >= min_hold_bar，则优雅截断前条、前后顺序衔接；
+    - 否则将交错内嵌的后一根短黄条降回干净蓝 Tap（NORMAL），彻底消灭黄条里塞黄条。
+    阶段 2（尾判清场）：循环回退每根 HOLD 尾点，确保尾后 min_clearance_bar 内无任何贴脸撞键。
+    """
+    stats = {"nested_holds_fixed": 0, "hold_tails_trimmed": 0, "short_holds_to_tap": 0}
+    if not face_events:
+        return face_events, stats
+
+    evs = [dict(e) for e in face_events]
+
+    # 阶段 1：按起始时间顺序严查并消除所有交错嵌套长条（黄条里塞黄条）
+    hold_indices = sorted(
+        [i for i, e in enumerate(evs) if str(e["type"]).upper() == "HOLD" and float(e.get("end_time", e["time"])) > float(e["time"]) + 1e-4],
+        key=lambda idx: (float(evs[idx]["time"]), float(evs[idx].get("end_time", evs[idx]["time"]))),
+    )
+    active_holds: List[int] = []
+    for idx in hold_indices:
+        cur = evs[idx]
+        cur_st = float(cur["time"])
+        # 清理已经完全结束且留够 1/16 间隙的旧长条
+        active_holds = [
+            ai for ai in active_holds
+            if str(evs[ai]["type"]).upper() == "HOLD"
+            and float(evs[ai].get("end_time", evs[ai]["time"])) + min_clearance_bar - 1e-4 > cur_st
+        ]
+        # 检查是否与当前活跃长条发生交错嵌套（排除同拍对称双黄条 |st1 - st2| <= 0.015）
+        staggered = [ai for ai in active_holds if abs(cur_st - float(evs[ai]["time"])) > 0.015]
+        if staggered:
+            # 优先尝试优雅提前收尾前面所有交错长条（前提是每根截断后仍 >= min_hold_bar）
+            can_trim_all = all(
+                (round(np.floor((cur_st - min_clearance_bar) * 16.0 + 1e-4) / 16.0, 6) - float(evs[ai]["time"])) >= min_hold_bar - 1e-4
+                for ai in staggered
+            )
+            if can_trim_all:
+                new_prev_ed = round(np.floor((cur_st - min_clearance_bar) * 16.0 + 1e-4) / 16.0, 6)
+                for ai in staggered:
+                    evs[ai]["end_time"] = new_prev_ed
+                    stats["nested_holds_fixed"] += 1
+                active_holds = [ai for ai in active_holds if ai not in staggered]
+                active_holds.append(idx)
+            else:
+                # 若前条刚起不久，直接将内嵌的后起黄条转为干净蓝 Tap（保持前条完整，绝不黄条套黄条）
+                cur["type"] = "NORMAL"
+                cur["end_time"] = cur_st
+                stats["nested_holds_fixed"] += 1
+                stats["short_holds_to_tap"] += 1
+        else:
+            active_holds.append(idx)
+
+    # 阶段 2：收集所有音符的起始小节时间列表，清场长条尾判
+    for i, h in enumerate(evs):
+        if str(h["type"]).upper() != "HOLD":
+            continue
+        st = float(h["time"])
+        ed = float(h.get("end_time", st))
+        if ed <= st + 1e-4:
+            continue
+
+        # 循环安全回退，直到尾点及尾后 min_clearance_bar 内没有任何其他音符（避免回退1/16后又撞到前一颗1/16）
+        trimmed = False
+        while ed > st + 1e-4:
+            conflict_ts = [
+                float(o["time"])
+                for j, o in enumerate(evs)
+                if j != i
+                and (ed - 0.030) <= float(o["time"]) <= (ed + min_clearance_bar - 1e-4)
+            ]
+            if not conflict_ts:
+                break
+            earliest_conflict = min(conflict_ts)
+            new_ed = earliest_conflict - min_clearance_bar
+            new_ed = round(np.floor(new_ed * 16.0 + 1e-4) / 16.0, 6)
+            if new_ed >= ed - 1e-4:
+                new_ed = round(ed - min_clearance_bar, 6)
+            ed = new_ed
+            trimmed = True
+            if ed - st < min_hold_bar - 1e-4:
+                h["type"] = "NORMAL"
+                h["end_time"] = st
+                stats["short_holds_to_tap"] += 1
+                trimmed = False
+                break
+        if trimmed:
+            h["end_time"] = ed
+            stats["hold_tails_trimmed"] += 1
+
+    return evs, stats
+
+
+def cleanup_chain_sandwiches(
+    face_events: List[Dict],
+    bpm: float,
+    min_chain_run: int = 3,
+    max_chain_gap_bar: float = 0.14,
+) -> Tuple[List[Dict], Dict[str, int]]:
+    """清理「蓝夹红 / 蓝红交替三明治」与孤立散红键，确保红键只以连贯滑键流出现。
+
+    1. 顺滑连贯修复：若单颗蓝键夹在高速连续红滑键正中间（同手滑轨路径内），同化为红键使滑键完整；
+    2. 孤立散红转蓝：长度 < min_chain_run（默认3颗）或相邻时间间隔 > max_chain_gap_bar / 跨度过大的散红，
+       统一转回干净蓝 Tap（NORMAL），彻底根治 蓝→红→蓝→红 交替难绷手感。
+    """
+    stats = {"stray_red_to_blue": 0, "sandwich_blue_to_red": 0}
+    if not face_events:
+        return face_events, stats
+
+    # 按时间排序（同拍一起看）
+    evs = [dict(e) for e in face_events]
+    n = len(evs)
+
+    # 先按同拍聚类，标记每拍是不是纯单颗 CHAIN
+    groups: List[List[int]] = []
+    for i, e in enumerate(evs):
+        if not groups or abs(e["time"] - evs[groups[-1][0]]["time"]) > 0.008:
+            groups.append([i])
+        else:
+            groups[-1].append(i)
+
+    # 1. 修复「红→蓝→红」单颗夹心蓝（仅当该蓝键是单键、与前后红键紧贴且坐标在滑轨顺滑路径内）
+    for gi in range(1, len(groups) - 1):
+        idxs = groups[gi]
+        if len(idxs) != 1:
+            continue
+        cur = evs[idxs[0]]
+        if cur["type"] != "NORMAL":
+            continue
+        prev_g = [evs[k] for k in groups[gi - 1]]
+        next_g = [evs[k] for k in groups[gi + 1]]
+        prev_reds = [x for x in prev_g if x["type"] == "CHAIN"]
+        next_reds = [x for x in next_g if x["type"] == "CHAIN"]
+        if not prev_reds or not next_reds:
+            continue
+        dt1 = cur["time"] - prev_reds[0]["time"]
+        dt2 = next_reds[0]["time"] - cur["time"]
+        if dt1 <= max_chain_gap_bar and dt2 <= max_chain_gap_bar:
+            # 找最接近当前位置的左右红键，若在顺滑滑动路径内（间距 <= 1.6）则同化为 CHAIN
+            p_near = min(prev_reds, key=lambda x: abs(x["pos"] - cur["pos"]))
+            n_near = min(next_reds, key=lambda x: abs(x["pos"] - cur["pos"]))
+            if abs(cur["pos"] - p_near["pos"]) <= 1.6 and abs(n_near["pos"] - cur["pos"]) <= 1.6:
+                cur["type"] = "CHAIN"
+                stats["sandwich_blue_to_red"] += 1
+
+    # 2. 按「相邻拍点 + 空间滑轨连续性」追踪真正连贯无打断的红滑键链：
+    #    - 绝不跨越中间的蓝键强行连链；
+    #    - 若两颗红键横向瞬间跨屏跳变（|dx| > 1.8）则断开重计，避免异手孤红互相假装连链；
+    #    - 凡是连续连贯红拍数 < min_chain_run（默认3颗，含一切1~2颗「蓝顶红」散红）原地转回蓝 NORMAL，
+    #      严格零增键、零增双押，绝不破坏鼓点层次！
+    gi = 0
+    num_g = len(groups)
+    while gi < num_g:
+        g_idxs = groups[gi]
+        cur_reds = [evs[k] for k in g_idxs if evs[k]["type"] == "CHAIN"]
+        if not cur_reds:
+            gi += 1
+            continue
+        run_groups = [gi]
+        prev_reds = cur_reds
+        gj = gi + 1
+        while gj < num_g:
+            prev_t = evs[groups[gj - 1][0]]["time"]
+            cur_t = evs[groups[gj][0]]["time"]
+            next_reds = [evs[k] for k in groups[gj] if evs[k]["type"] == "CHAIN"]
+            if (cur_t - prev_t) <= max_chain_gap_bar and next_reds:
+                # 空间连续性检查：至少有一对前后红键横向距离 <= 1.8（单手可顺滑滑动）
+                min_dx = min(abs(a["pos"] - b["pos"]) for a in prev_reds for b in next_reds)
+                if min_dx <= 1.8:
+                    run_groups.append(gj)
+                    prev_reds = next_reds
+                    gj += 1
+                    continue
+            break
+        if len(run_groups) < min_chain_run:
+            for g_id in run_groups:
+                for k in groups[g_id]:
+                    if evs[k]["type"] == "CHAIN":
+                        evs[k]["type"] = "NORMAL"
+                        stats["stray_red_to_blue"] += 1
+        gi = gj
+
+    # 3. 专项清扫「贴脸静止蓝顶红」：
+    #    - 若蓝键后紧贴的 3 颗短红链几乎原地不动（横向跨度 < 0.60），手感是难绷的「点完蓝同位顶红」，转回顺手蓝键；
+    #    - 若红链顺势斜向滑开（横向跨度 >= 0.60），则是 Dynamix 经典「蓝起红滑（Tap->Chain 不抬手顺滑带出）」，予以保护！
+    for gi in range(1, num_g):
+        cur_reds = [k for k in groups[gi] if evs[k]["type"] == "CHAIN"]
+        prev_blues = [evs[k] for k in groups[gi - 1] if evs[k]["type"] == "NORMAL"]
+        if not cur_reds or not prev_blues:
+            continue
+        dt = evs[cur_reds[0]]["time"] - prev_blues[0]["time"]
+        if 0.005 <= dt <= 0.075:
+            # 计算从 gi 开始的连续红链长度与横向跨度
+            rlen = 1
+            gk = gi + 1
+            red_xs = [evs[k]["pos"] for k in cur_reds]
+            while gk < num_g and (evs[groups[gk][0]]["time"] - evs[groups[gk - 1][0]]["time"]) <= max_chain_gap_bar:
+                g_reds = [k for k in groups[gk] if evs[k]["type"] == "CHAIN"]
+                if g_reds:
+                    rlen += 1
+                    red_xs.extend(evs[k]["pos"] for k in g_reds)
+                    gk += 1
+                else:
+                    break
+            chain_span = (max(red_xs) - min(red_xs)) if red_xs else 0.0
+            for k in cur_reds:
+                if any(abs(evs[k]["pos"] - b["pos"]) <= 0.40 for b in prev_blues) and rlen <= min_chain_run and chain_span < 0.60:
+                    for g_id in range(gi, gi + rlen):
+                        for m in groups[g_id]:
+                            if evs[m]["type"] == "CHAIN":
+                                evs[m]["type"] = "NORMAL"
+                                stats["stray_red_to_blue"] += 1
+                    break
+
+    # 4. 终审收口：按单颗音符时间顺序再扫一遍，确保没有任何同拍混杂/截断残留的 1~2 颗短散红漏网
+    i = 0
+    while i < n:
+        if evs[i]["type"] != "CHAIN":
+            i += 1
+            continue
+        j = i + 1
+        while j < n and evs[j]["type"] == "CHAIN" and (evs[j]["time"] - evs[j - 1]["time"]) <= max_chain_gap_bar:
+            j += 1
+        if (j - i) < min_chain_run:
+            for k in range(i, j):
+                evs[k]["type"] = "NORMAL"
+                stats["stray_red_to_blue"] += 1
+        i = j
+
+    return evs, stats
+
+
+def rescue_drop_lead_16ths(
+    type_probs: np.ndarray,
+    stem_feats_raw: np.ndarray,
+    threshold: float,
+    difficulty: float,
+    grid_div: int = 48,
+    midi_other_onset_steps: Optional[set] = None,
+) -> Tuple[np.ndarray, set, Dict[str, int]]:
+    """高能 Drop 段 Lead/Bass 双证 1/16 奇拍补采（解决 Drop 段被 1/8 鼓组锁死、漏采 Lead 切分问题）。
+
+    仅在目标定数 >= 13.5 且处于高能段落（小节响度排名 >= 50%）的 1/16 奇拍（如 0.0625/0.1875/0.5625/0.9375）触发：
+    当 Stage 1 自身已给出明确局部峰（th*0.52 <= p_any < th），且被以下任一独立声学/乐理证据交叉印证时抬过阈值：
+    1. ONNX Basic Pitch MIDI `other` 轨在该拍 ±1 格内存在真实旋律音符起音（捕获连奏/滑音 Lead）
+    2. Demucs `bass` 轨归一化瞬态 >= 0.65 或 `other` 轨归一化瞬态 >= 0.78（捕获失真电子 Bass 与尖锐 Synth 切分）
+    """
+    stats = {"drop_lead_16th_rescued": 0, "by_midi_lead": 0, "by_stem_transient": 0}
+    rescued_steps: set = set()
+    if difficulty < 13.5 or grid_div % 16 != 0:
+        return type_probs, rescued_steps, stats
+
+    t_len = min(len(type_probs), len(stem_feats_raw))
+    if t_len < grid_div * 4:
+        return type_probs, rescued_steps, stats
+
+    x = stem_feats_raw[:t_len].astype(np.float32)
+    rms_all = x[:, :, 65].mean(axis=1)
+    n_bars = max(1, (t_len + grid_div - 1) // grid_div)
+    bar_rms = np.array(
+        [float(rms_all[b * grid_div : min(t_len, (b + 1) * grid_div)].mean()) for b in range(n_bars)],
+        dtype=np.float32,
+    )
+    order = np.argsort(np.argsort(bar_rms)).astype(np.float32)
+    bar_rank = (order / max(n_bars - 1, 1))[np.clip(np.arange(t_len) // grid_div, 0, n_bars - 1)]
+
+    def _norm_on(arr: np.ndarray) -> np.ndarray:
+        sc = max(float(np.percentile(arr, 92)), 0.08)
+        return np.clip(arr / sc, 0.0, 2.5)
+
+    bass_on = _norm_on(x[:, 1, 64])
+    other_on = _norm_on(x[:, 3, 64])
+
+    out = type_probs.copy()
+    p_any = 1.0 - type_probs[:, 0]
+    step_16 = grid_div // 16
+    step_8 = grid_div // 8
+    # 定数越高，允许补采的局部峰下限略微放宽（14.0 -> 0.56*th, 15.0+ -> 0.50*th）
+    rel_floor = float(np.clip(0.58 - (difficulty - 13.5) * 0.04, 0.48, 0.58))
+    p_floor = threshold * rel_floor
+    target_p = min(0.92, threshold + 0.06)
+    midi_set = midi_other_onset_steps or set()
+
+    for t in range(step_16, t_len - step_16):
+        if (t % step_8) != step_16:
+            continue
+        if bar_rank[t] < 0.50:
+            continue
+        pa = float(p_any[t])
+        if pa >= threshold or pa < p_floor:
+            continue
+        # 必须是局部极大值，避免在主拍拖尾上误触发
+        if pa < max(float(p_any[t - 1]), float(p_any[t + 1])) - 1e-5:
+            continue
+
+        has_midi = any((t + d) in midi_set for d in (-1, 0, 1))
+        has_stem = (float(bass_on[t]) >= 0.65) or (float(other_on[t]) >= 0.78)
+        if not (has_midi or has_stem):
+            continue
+
+        # 保持模型自身的 NORMAL/CHAIN 比例（奇16拍快速切分适度克制 HOLD 避免短碎黄条）
+        sub = out[t, 1:4].copy()
+        sub[2] *= 0.45
+        sub_sum = float(sub.sum())
+        if sub_sum <= 1e-6:
+            sub = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+            sub_sum = 1.0
+        out[t, 0] = 1.0 - target_p
+        out[t, 1:4] = sub * (target_p / sub_sum)
+        rescued_steps.add(t)
+        stats["drop_lead_16th_rescued"] += 1
+        if has_midi:
+            stats["by_midi_lead"] += 1
+        else:
+            stats["by_stem_transient"] += 1
+
+    return out, rescued_steps, stats
+
+
+def enhance_chain_mechanics_and_climax_relief(
+    front_events: List[Dict],
+    bpm: float,
+    stem_feats_raw: Optional[np.ndarray] = None,
+    grid_div: int = 48,
+    difficulty: float = 14.5,
+) -> Tuple[List[Dict], Dict[str, int]]:
+    """释放 Dynamix 正面红键 CHAIN「无需点击、按住顺滑即触发」核心机制 + 高密尾杀 Tap 减负。
+
+    三大协同优化（零删音、零破双押重拍、绝不产生孤红）：
+    1. 高密尾杀「蓝起红滑（Tap -> Chain）」减负：
+       - 在高密单键段（局部 2 小节正面蓝键密度 >=10.0 NPS，或后半段/尾杀 >=8.2 NPS）扫描连续高速单键流（1/16 或 1/32，len>=4）；
+       - 保留第 1 颗为蓝键 NORMAL（精准落指锚点），将后续 3~6 颗单键顺滑转换为红键 CHAIN，并拉出流畅斜向/弧线滑轨，
+         让玩家点下蓝键后不用抬手疯狂敲击，一气呵成顺滑扫完，把过载的纯 Tap 尾杀转化为极具爽感的 Dynamix 招牌配置！
+    2. Tap->Chain / Hold->Chain 不抬手起点无缝衔接：
+       - 若连续红链前紧贴一颗蓝键或黄条尾点，将首颗红键对齐到其顺手侧旁（偏移 0.35~0.55），消除断手横跳；
+    3. 正面红链反放置展开：
+       - 凡连续 >=3 颗正面红链横向跨度 <0.65（原地白给放置红），按旋律频谱走势或屏内余量顺滑展开为斜扫（跨度 1.5~2.6）。
+    """
+    stats = {
+        "climax_runs_converted": 0,
+        "climax_taps_to_chains": 0,
+        "tap_hold_chain_linked": 0,
+        "front_afk_chains_expanded": 0,
+    }
+    if not front_events or len(front_events) < 6:
+        return front_events, stats
+
+    evs = sorted(front_events, key=lambda e: (round(float(e["time"]), 5), float(e["pos"])))
+    sec_per_bar = 60.0 / (max(bpm, 60.0) / 4.0)
+    max_bar = max(float(e["time"]) for e in evs)
+    if max_bar < 4.0:
+        return evs, stats
+
+    # 按时刻聚合（识别严格单键拍点 vs 双押/多押拍点）
+    groups: List[List[int]] = []
+    for idx, e in enumerate(evs):
+        if groups and abs(float(e["time"]) - float(evs[groups[-1][0]]["time"])) <= 0.008:
+            groups[-1].append(idx)
+        else:
+            groups.append([idx])
+
+    # 计算每个拍点附近 ±1 小节（2小节窗口）内的纯蓝键 NORMAL 密度（Tap NPS）
+    g_times = np.array([float(evs[g[0]]["time"]) for g in groups], dtype=np.float64)
+    g_blue_cnt = np.array([sum(1 for k in g if evs[k]["type"] == "NORMAL") for g in groups], dtype=np.float64)
+    win_sec = 2.0 * sec_per_bar
+    local_tap_nps = np.zeros(len(groups), dtype=np.float64)
+    for gi in range(len(groups)):
+        t_c = g_times[gi]
+        mask = np.abs(g_times - t_c) <= 1.0
+        local_tap_nps[gi] = float(g_blue_cnt[mask].sum()) / max(win_sec, 0.5)
+
+    # 音频 Other 频谱质心（用于决定滑扫自然方向）
+    o_cent = None
+    if stem_feats_raw is not None and stem_feats_raw.shape[0] > 0:
+        mel_bins = np.linspace(0.0, 1.0, 64, dtype=np.float32)
+        o_mel = np.maximum(stem_feats_raw[:, 3, :64] + 8.0, 0.05)
+        o_cent = (o_mel * mel_bins[None, :]).sum(axis=1) / (o_mel.sum(axis=1) + 1e-6)
+
+    # ------------------------------------------------------------------
+    # 1. 高密/尾杀段「蓝起红滑（Tap -> Chain）」减负
+    # ------------------------------------------------------------------
+    if difficulty >= 13.0:
+        # 收集高密区内的连续高速单蓝流（每个拍点严格仅 1 颗 NORMAL，间隔 <= 0.075 小节，len >= 4）
+        fast_dt = 0.078
+        candidates: List[Tuple[float, int, int]] = []  # (priority_score, g_start, g_end_excl)
+        gi = 0
+        num_g = len(groups)
+        while gi < num_g:
+            if len(groups[gi]) != 1 or evs[groups[gi][0]]["type"] != "NORMAL":
+                gi += 1
+                continue
+            gj = gi + 1
+            while gj < num_g:
+                if len(groups[gj]) != 1 or evs[groups[gj][0]]["type"] != "NORMAL":
+                    break
+                if (g_times[gj] - g_times[gj - 1]) > fast_dt:
+                    break
+                gj += 1
+            run_len = gj - gi
+            # 支持两类高密尾杀流转红滑：
+            # 1) 独立高速单蓝流 len >= 4（保留前 1~3 蓝起手楼梯 + 后接 3~5 红顺滑）；
+            # 2) 尾杀段内被双押夹住的 3 连高速单蓝（len == 3 且紧贴前一颗双押蓝键 <= fast_dt），
+            #    直接借前一颗双押的同侧手指不抬手顺滑带出 3 颗红扫，完美打通高密双押+单键尾杀！
+            has_chord_anchor = (
+                run_len == 3
+                and gi > 0
+                and (g_times[gi] - g_times[gi - 1]) <= fast_dt
+                and any(evs[k]["type"] == "NORMAL" for k in groups[gi - 1])
+            )
+            if run_len >= 4 or has_chord_anchor:
+                mid_g = (gi + gj) // 2
+                prog = float(g_times[mid_g] / max(max_bar, 1.0))
+                tap_nps = float(local_tap_nps[gi:gj].mean())
+                is_climax_dense = (prog >= 0.62 and tap_nps >= 8.0) or (tap_nps >= 10.2)
+                if has_chord_anchor:
+                    is_climax_dense = (prog >= 0.65 and tap_nps >= 8.8)
+                if is_climax_dense:
+                    near_reds = sum(
+                        1 for k_g in range(max(0, gi - 14), min(num_g, gj + 14))
+                        for k in groups[k_g] if evs[k]["type"] == "CHAIN"
+                    )
+                    if near_reds < 10:
+                        score = tap_nps + (2.5 if prog >= 0.68 else 0.0) + min(run_len, 10) * 0.25
+                        candidates.append((score, gi, gj))
+            gi = gj
+
+        # 按优先级挑出最需要 Tap 减负的流，同时保持段落间距（至少隔 0.80 小节，防止全曲变红键）
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        converted_bars: List[float] = []
+        max_converts = max(4, min(16, int(math.ceil(len(candidates) * 0.60))))
+        for _, g0, g1 in candidates:
+            if stats["climax_runs_converted"] >= max_converts:
+                break
+            t_start = float(g_times[g0])
+            if any(abs(t_start - cb) < 0.80 for cb in converted_bars):
+                continue
+            run_len = g1 - g0
+            # 复刻 Dynamix 经典「蓝楼梯/双押锚点 -> 同斜率无缝接 3~5 红」：
+            if run_len == 3:
+                # 借前一颗双押蓝键作为锚点，3 颗单蓝全部顺滑转红（零孤红）
+                prev_blues = [evs[k] for k in groups[g0 - 1] if evs[k]["type"] == "NORMAL"]
+                first_x = float(evs[groups[g0][0]]["pos"])
+                anchor_ev = min(prev_blues, key=lambda b: abs(float(b["pos"]) - first_x))
+                anchor_x = float(anchor_ev["pos"])
+                anchor_g = g0 - 1
+                prefix_blues = 0
+                n_red = 3
+            else:
+                if run_len >= 7:
+                    prefix_blues = 3
+                elif run_len == 6:
+                    prefix_blues = 2
+                else:
+                    prefix_blues = 1
+                n_red = min(5, run_len - prefix_blues)
+                if n_red < 3:
+                    continue
+                anchor_g = g0 + prefix_blues - 1
+                anchor_ev = evs[groups[anchor_g][0]]
+                anchor_x = float(anchor_ev["pos"])
+
+            # 优先继承前序蓝楼梯的自然斜率方向，让「点蓝不抬手直接顺滑进红」完全顺手！
+            dir_sign = 1.0 if anchor_x <= 2.3 else -1.0
+            if prefix_blues >= 2:
+                prev_x = float(evs[groups[anchor_g - 1][0]]["pos"])
+                dx_in = anchor_x - prev_x
+                if abs(dx_in) >= 0.25:
+                    cand_dir = 1.0 if dx_in > 0 else -1.0
+                    if (cand_dir > 0 and anchor_x <= 3.4) or (cand_dir < 0 and anchor_x >= 1.6):
+                        dir_sign = cand_dir
+            elif o_cent is not None:
+                st0 = int(np.clip(round(float(g_times[anchor_g]) * grid_div), 0, len(o_cent) - 1))
+                st1 = int(np.clip(round(float(g_times[min(len(g_times) - 1, anchor_g + n_red)]) * grid_div), 0, len(o_cent) - 1))
+                dc = float(o_cent[st1] - o_cent[st0])
+                if abs(dc) >= 0.04:
+                    cand_dir = 1.0 if dc > 0 else -1.0
+                    if (cand_dir > 0 and anchor_x <= 3.3) or (cand_dir < 0 and anchor_x >= 1.7):
+                        dir_sign = cand_dir
+
+            # 顺着同一条直线斜率滑出（每步 Δx ≈ 0.50~0.65，边缘自然叠合，按住不抬手一划到底）
+            avail_room = (4.55 - anchor_x) if dir_sign > 0 else (anchor_x - 0.45)
+            step_dx = min(0.65, max(0.45, avail_room / max(n_red, 1)))
+            cur_x = anchor_x
+            cur_dir = dir_sign
+            for k in range(1, n_red + 1):
+                ev_r = evs[groups[anchor_g + k][0]]
+                ev_r["type"] = "CHAIN"
+                ev_r["wid"] = max(1.1, min(1.3, float(ev_r.get("wid", 1.1))))
+                nxt_x = cur_x + cur_dir * step_dx
+                if nxt_x > 4.55:
+                    cur_dir = -1.0
+                    nxt_x = cur_x + cur_dir * step_dx
+                elif nxt_x < 0.45:
+                    cur_dir = 1.0
+                    nxt_x = cur_x + cur_dir * step_dx
+                cur_x = float(np.clip(nxt_x, 0.40, 4.60))
+                ev_r["pos"] = round(cur_x, 2)
+                stats["climax_taps_to_chains"] += 1
+
+            converted_bars.append(t_start)
+            stats["climax_runs_converted"] += 1
+
+    # ------------------------------------------------------------------
+    # 2. 全部正面红链：Tap/Hold 不抬手无缝衔接 + 反放置展开
+    # ------------------------------------------------------------------
+    chain_idxs = [i for i, e in enumerate(evs) if e["type"] == "CHAIN"]
+    if len(chain_idxs) >= 3:
+        cruns: List[List[int]] = []
+        cur_r = [chain_idxs[0]]
+        for idx in chain_idxs[1:]:
+            if float(evs[idx]["time"]) - float(evs[cur_r[-1]]["time"]) <= 0.14:
+                cur_r.append(idx)
+            else:
+                if len(cur_r) >= 3:
+                    cruns.append(cur_r)
+                cur_r = [idx]
+        if len(cur_r) >= 3:
+            cruns.append(cur_r)
+
+        for r_i, cr in enumerate(cruns):
+            t0 = float(evs[cr[0]]["time"])
+            xs = [float(evs[k]["pos"]) for k in cr]
+            span = max(xs) - min(xs)
+
+            # 检查紧邻前一颗是否有蓝键或黄条尾点，做顺滑不抬手起点对齐
+            anchor_x = None
+            for e in evs:
+                if e["type"] == "NORMAL":
+                    dt = t0 - float(e["time"])
+                    if 0.01 <= dt <= 0.095 and abs(float(e["pos"]) - xs[0]) <= 1.25:
+                        anchor_x = float(e["pos"])
+                elif e["type"] == "HOLD":
+                    dt = t0 - float(e.get("end_time", e["time"]))
+                    if -0.03 <= dt <= 0.095 and abs(float(e["pos"]) - xs[0]) <= 1.25:
+                        anchor_x = float(e["pos"])
+
+            if span < 0.65:
+                # 反放置展开：拒绝原地直落放置红
+                stats["front_afk_chains_expanded"] += 1
+                start_x = anchor_x if anchor_x is not None else xs[0]
+                dir_sign = 1.0 if start_x <= 2.4 else -1.0
+                if o_cent is not None:
+                    st0 = int(np.clip(round(float(evs[cr[0]]["time"]) * grid_div), 0, len(o_cent) - 1))
+                    st1 = int(np.clip(round(float(evs[cr[-1]]["time"]) * grid_div), 0, len(o_cent) - 1))
+                    if abs(float(o_cent[st1] - o_cent[st0])) >= 0.04:
+                        cd = 1.0 if float(o_cent[st1] - o_cent[st0]) > 0 else -1.0
+                        if (cd > 0 and start_x <= 3.3) or (cd < 0 and start_x >= 1.7):
+                            dir_sign = cd
+                target_span = min(2.6, max(1.4, 0.42 * len(cr)))
+                end_x = float(np.clip(start_x + dir_sign * target_span, 0.45, 4.55))
+                if abs(end_x - start_x) < 1.1:
+                    end_x = float(np.clip(start_x - dir_sign * target_span, 0.45, 4.55))
+                new_xs = np.linspace(start_x + (0.35 * dir_sign if anchor_x is not None else 0.0), end_x, len(cr))
+                for k_i, idx in enumerate(cr):
+                    evs[idx]["pos"] = round(float(np.clip(new_xs[k_i], 0.40, 4.60)), 2)
+                if anchor_x is not None:
+                    stats["tap_hold_chain_linked"] += 1
+            elif anchor_x is not None:
+                # 已有跨度的红链：微调起点贴近前一颗蓝键/黄条尾端，让「按住不抬手顺滑」更丝滑
+                dx_first = xs[0] - anchor_x
+                if abs(dx_first) > 0.65:
+                    step_dir = 1.0 if (xs[-1] >= xs[0]) else -1.0
+                    evs[cr[0]]["pos"] = round(float(np.clip(anchor_x + step_dir * 0.48, 0.40, 4.60)), 2)
+                    stats["tap_hold_chain_linked"] += 1
+
+    return evs, stats

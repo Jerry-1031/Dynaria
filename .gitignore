@@ -1,0 +1,48 @@
+# Python / 虚拟环境
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# 数据集、音频、特征缓存与模型权重（权重后续托管至 Hugging Face）
+data/
+models/*.pt
+models/*.pth
+models/*.ckpt
+models/*.onnx
+models/*.safetensors
+models/*.bin
+outputs/
+release/
+workspace_cache/
+
+# 敏感/本地审计与防社区争议配置（仓库仅保留脱敏示例模板）
+configs/private_audit/
+configs/dpo_negative_charts.json
+configs/dataset_health_report.json
+configs/*.xlsx
+
+# 本地运行日志、无关文件与第三方二进制工具
+*.log
+*.err
+*.pptx
+*.zip
+*.mp3
+*.wav
+*.ogg
+*.flac
+tools/DynaChartView.exe
+tools/*.zip
+tools/私服谱面一键整理工具/
+docs/QQ_BOT_INTEGRATION.md
+bot_server.py
+start_bot_server.bat
+
+# 系统与编辑器缓存
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

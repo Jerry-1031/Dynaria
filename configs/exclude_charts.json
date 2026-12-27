@@ -1,0 +1,196 @@
+{
+  "description": "建议网格采音训练时自动排除或降权的异常谱清单（由 audit_dataset_health.py 自动生成）",
+  "corrupt_zips": [
+    "[G15]Avantgarde-Raimukun.zip"
+  ],
+  "xml_error_charts": [
+    "Knots Way(Natrolth)__MEGA"
+  ],
+  "abnormal_difficulty_charts": [
+    {
+      "id": "FIRST COMES SCRATCHING(Sion)__MEGA",
+      "level": "41",
+      "title": "FIRST COMES SCRATCHING"
+    },
+    {
+      "id": "Zero In Zero(八間霊)__MEGA",
+      "level": "0",
+      "title": "Zero In Zero"
+    },
+    {
+      "id": "モノリスの園(Sion)__HARD",
+      "level": "41",
+      "title": "モノリスの園"
+    }
+  ],
+  "likely_variable_bpm_charts": [
+    {
+      "id": "地球最後の告白を ~ノスタルジア ver.~(NSMB)__HARD",
+      "title": "地球最後の告白を ~ノスタルジア ver.~",
+      "bpm": 140.0,
+      "offgrid_ratio": 0.8372,
+      "max_harmonic_r": 0.0319
+    },
+    {
+      "id": "DovE -LarK 2nd Story-(AxEradaS)__GIGA",
+      "title": "DovE -LarK 2nd Story-",
+      "bpm": 224.0,
+      "offgrid_ratio": 0.7912,
+      "max_harmonic_r": 0.1447
+    },
+    {
+      "id": "DovE -LarK 2nd Story-(AxEradaS)__MEGA",
+      "title": "DovE -LarK 2nd Story-",
+      "bpm": 224.0,
+      "offgrid_ratio": 0.7874,
+      "max_harmonic_r": 0.1334
+    },
+    {
+      "id": "地球最後の告白を ~ノスタルジア ver.~(NSMB)__MEGA",
+      "title": "地球最後の告白を ~ノスタルジア ver.~",
+      "bpm": 140.0,
+      "offgrid_ratio": 0.7721,
+      "max_harmonic_r": 0.0347
+    },
+    {
+      "id": "地球最後の告白を ~ノスタルジア ver.~(NSMB)__GIGA",
+      "title": "地球最後の告白を ~ノスタルジア ver.~",
+      "bpm": 140.0,
+      "offgrid_ratio": 0.772,
+      "max_harmonic_r": 0.0272
+    },
+    {
+      "id": "Remilia ～吸血鬼の為の協奏曲(Izayoi)__MEGA",
+      "title": "Remilia ～吸血鬼の為の協奏曲",
+      "bpm": 146.0,
+      "offgrid_ratio": 0.7652,
+      "max_harmonic_r": 0.0919
+    },
+    {
+      "id": "Urania(Dynamite Chart Team AxEradaS as Uranus)__GIGA",
+      "title": "Urania",
+      "bpm": 200.0,
+      "offgrid_ratio": 0.7039,
+      "max_harmonic_r": 0.5378
+    },
+    {
+      "id": "ハナビラ音頭(JKy)__MEGA",
+      "title": "ハナビラ音頭",
+      "bpm": 125.0,
+      "offgrid_ratio": 0.5883,
+      "max_harmonic_r": 0.2819
+    },
+    {
+      "id": "[M13,G15]And Revive The Melody - 黒魔__MEGA14",
+      "title": "[M13,G15]And Revive The Melody - 黒魔",
+      "bpm": 220.0,
+      "offgrid_ratio": 0.5169,
+      "max_harmonic_r": 0.4652
+    },
+    {
+      "id": "[M13,G15]And Revive The Melody - 黒魔__GIGA15",
+      "title": "[M13,G15]And Revive The Melody - 黒魔",
+      "bpm": 220.0,
+      "offgrid_ratio": 0.5082,
+      "max_harmonic_r": 0.4606
+    },
+    {
+      "id": "XIII Charlotte(Izayoi)__GIGA",
+      "title": "XIII Charlotte",
+      "bpm": 195.0,
+      "offgrid_ratio": 0.4641,
+      "max_harmonic_r": 0.4277
+    },
+    {
+      "id": "ICARUS(Dynamite Chart Team Apocalypse)__GIGA",
+      "title": "ICARUS",
+      "bpm": 176.0,
+      "offgrid_ratio": 0.4527,
+      "max_harmonic_r": 0.733
+    },
+    {
+      "id": "[M14]アイドル - YOASOBI__M14",
+      "title": "[M14]アイドル - YOASOBI",
+      "bpm": 166.0,
+      "offgrid_ratio": 0.3308,
+      "max_harmonic_r": 0.7527
+    }
+  ],
+  "extreme_scroll_bpm_charts": [
+    {
+      "id": "ULTiMATE INFLATiON(八間霊)__TERA",
+      "title": "ULTiMATE INFLATiON",
+      "bpm": 451.0
+    }
+  ],
+  "audit_excluded_charts": [
+    {
+      "id": "（愚人节特供）[N0]구 린  Random__NORMAL0",
+      "reason": "April Fools 41-finger chart"
+    },
+    {
+      "id": "[T17]DESTRUCTION 3,2,1__TERA17",
+      "reason": "Non-standard TERA 17 + multi-BPM"
+    },
+    {
+      "id": "LEVEL 1(JKy)__MEGA",
+      "reason": "April Fools Lv.1 with 4-finger chords"
+    },
+    {
+      "id": "Aoba(Xenokega)__MEGA",
+      "reason": "Fake 150.0 BPM, 23.8% irreducible offgrid"
+    },
+    {
+      "id": "[M13,H10]Crave Wave__HARD10",
+      "reason": "Fake 150.0 BPM, variable tempo"
+    },
+    {
+      "id": "[M13,H10]Crave Wave__MEGA13",
+      "reason": "Fake 150.0 BPM, variable tempo"
+    },
+    {
+      "id": "[C3,N6,H9,M12]End roll(Instrumental) - Eternal Melody__CASUAL3",
+      "reason": "Live rubato / fake 150 BPM"
+    },
+    {
+      "id": "[C3,N6,H9,M12]End roll(Instrumental) - Eternal Melody__NORMAL6",
+      "reason": "Live rubato / fake 150 BPM"
+    },
+    {
+      "id": "[C3,N6,H9,M12]End roll(Instrumental) - Eternal Melody__HARD9",
+      "reason": "Live rubato / fake 150 BPM"
+    },
+    {
+      "id": "[C3,N6,H9,M12]End roll(Instrumental) - Eternal Melody__MEGA12",
+      "reason": "Live rubato / fake 150 BPM"
+    },
+    {
+      "id": "G.N.(オーエンはゴリラ人間なのか？)__MEGA",
+      "reason": "66.7% offgrid"
+    },
+    {
+      "id": "mom(Mom, I'm sorry.)__MEGA",
+      "reason": "11.4% offgrid + Lv.10.5 46x 3-finger"
+    },
+    {
+      "id": "Lapis(niNINgo)__MEGA",
+      "reason": "Same pack as dpo_negative Lapis GIGA"
+    },
+    {
+      "id": "Lapis(niNINgo)__HARD",
+      "reason": "Same pack as dpo_negative Lapis GIGA"
+    },
+    {
+      "id": "Lapis(niNINgo)__CASUAL",
+      "reason": "Same pack as dpo_negative Lapis GIGA"
+    },
+    {
+      "id": "Liar rain(ny)__HARD",
+      "reason": "Same pack as dpo_negative Liar rain"
+    },
+    {
+      "id": "Liar rain(ny)__CASUAL",
+      "reason": "Same pack as dpo_negative Liar rain"
+    }
+  ]
+}

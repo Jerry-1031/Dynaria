@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "description": "DPO 偏好对齐反例池（Rejected）与排除清单示例模板。请复制为 dpo_negative_charts.json 后按本地训练集谱面 ID 自行配置。",
+  "dpo_negative_charts": [
+    {
+      "id": "ExampleSong(CharterName)__GIGA",
+      "title": "ExampleSong",
+      "charter": "CharterName",
+      "reason": "高密度孤立红键或大幅跨屏甩手样本（示例）",
+      "faces": ["front", "side"]
+    }
+  ],
+  "exclude_unsuitable_charts": [
+    {
+      "id": "ExampleBoss(CharterName)__TERA",
+      "title": "ExampleBoss",
+      "charter": "CharterName",
+      "reason": "特殊演出或极端超高定数，剔出常规训练分布（示例）"
+    }
+  ],
+  "keep_and_observe": []
+}
