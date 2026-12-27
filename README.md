@@ -182,9 +182,19 @@ Dynaria/
 
 ---
 
+## 后续路线图与生态接入（Roadmap）
+
+- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 **DyNode** 制谱编辑器的工具化与工作流集成工作将由 **jerry1031** 负责推进，进一步降低社区谱师的使用门槛。
+- **Hugging Face 权重托管**：后续将 `v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt` 与 `reb_diff_estimator.pt` 统一发布至 Hugging Face，并支持推理脚本一键自动拉取。
+- **架构演进**：探索非均匀变速网格、低中难度蒸馏、端到端连续滑轨轨迹头及面向更多音游社区的通用适配层。
+
+---
+
 ## 致谢（Credits）
 
-- **核心协助者**：**Xenokega**、**jerry1031**
+- **核心协助者**：
+  - **Xenokega**：项目早期核心训练谱面数据集提供者与多轮精修对照反馈
+  - **jerry1031**：社区代表谱参考与资料整理，并将负责后续 **DyNode** 接入与工具化集成工作
 - **社区支持**：感谢 **Dynamite 社区玩家与谱师** 提供的定数参考、反馈与帮助！
 - 详细署名与第三方开源组件致谢请见 [CREDITS.md](CREDITS.md)。
 
