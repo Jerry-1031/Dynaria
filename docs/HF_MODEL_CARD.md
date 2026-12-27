@@ -73,5 +73,6 @@ python scripts/generate_v11.py \
 ## 致谢（Credits）
 
 - **核心协助者**：**Xenokega**（早期核心训练谱面数据集与多轮精修对照反馈）、**jerry1031**（社区代表谱筛选参考及后续 DyNode 工具化集成）
+- **曲师鸣谢**：感谢曲师 **Particulate** 授权提供端到端标杆测试曲目《恶果-consequences-》！
 - **社区致谢**：感谢 **Dynamite 社区玩家与谱师** 提供的定数参考、测试反馈与支持！
 - **第三方开源底座**：`Demucs` (MIT)、`MERT-v1-95M` (MIT)、`Basic Pitch` (Apache-2.0)、`DynaChartView` (MIT)。
