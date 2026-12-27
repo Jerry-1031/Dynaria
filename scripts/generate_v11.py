@@ -34,6 +34,7 @@ from scripts.generate_v04 import run_stage2_layout
 from scripts.preprocess import STEMS, extract_4stems_v11_from_paths, separate_stems
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.front_features import align_mert_to_grid, compute_macro_features
+from src.hf_weights import ensure_dynaria_weight
 from src.midi_side import (
     apply_midi_skeleton_refinement,
     build_midi_grid_context,
@@ -370,15 +371,18 @@ def main() -> None:
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    models_dir = ROOT_DIR / "models"
     if args.unified_ckpt is None:
-        giga_p = ROOT_DIR / "models" / "v11_unified_giga1415.pt"
-        base_p = ROOT_DIR / "models" / "v11_unified_best.pt"
-        uni_ckpt_path = giga_p if (args.difficulty >= 13.5 and giga_p.exists()) else base_p
+        want_name = "v11_unified_giga1415.pt" if args.difficulty >= 13.5 else "v11_unified_best.pt"
+        uni_ckpt_path = ensure_dynaria_weight(want_name, models_dir, required=True)
     else:
         uni_ckpt_path = args.unified_ckpt
     print(f"[V1.1 权重路由] 阶段一={uni_ckpt_path.name}")
     uni_ckpt = torch.load(uni_ckpt_path, map_location="cpu", weights_only=False)
-    lay_ckpt_path = args.layout_ckpt if args.layout_ckpt.exists() else (ROOT_DIR / "models" / "v09_layout_best.pt")
+    if args.layout_ckpt.exists():
+        lay_ckpt_path = args.layout_ckpt
+    else:
+        lay_ckpt_path = ensure_dynaria_weight("v11_layout_best.pt", models_dir, required=True)
     lay_ckpt = torch.load(lay_ckpt_path, map_location="cpu", weights_only=False)
 
     uni_model = UnifiedOnsetV11(**uni_ckpt["model_cfg"]).to(device)
@@ -817,7 +821,7 @@ def main() -> None:
         f"  正面={len(front_events)} (蓝={n_tap}, 红={n_chain}, 黄={n_hold}) | 左={len(left_events)} | 右={len(right_events)} | XML节点={total_assets}\n"
         f"  正侧避让={hs_stats['front_nudged_away']} | 侧面独奏接管={hs_stats['side_spotlight_handoff']} | 感知侧板模型={'V1.1' if lay_ckpt.get('side_aware') else 'V0.9'}"
     )
-    est_model = ROOT_DIR / "models" / "reb_diff_estimator.pt"
+    est_model = ensure_dynaria_weight("reb_diff_estimator.pt", models_dir, required=False)
     if est_model.exists():
         try:
             from src.difficulty_estimator import predict_xml_constant

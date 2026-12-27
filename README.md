@@ -74,10 +74,13 @@ pip install -r requirements.txt
 
 ---
 
-## 预训练权重（Hugging Face 即将发布）
+## 预训练权重（Hugging Face 已发布）
 
-> 本仓库仅托管源代码、配置模板与训练方法论，不含版权音频与大体积 `.pt` 权重。
-> 预训练权重（`v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt`、`reb_diff_estimator.pt`）后续将统一发布至 Hugging Face，下载后放入 `models/` 目录即可直接推理。
+预训练权重已托管至 Hugging Face：[https://huggingface.co/PurpleDuck810/Dynaria](https://huggingface.co/PurpleDuck810/Dynaria)
+
+- **自动拉取（推荐）**：直接运行 `scripts/generate_v11.py` 或 `python app.py`，若 `models/` 目录缺少对应权重，将自动从 `PurpleDuck810/Dynaria` 下载（国内用户可先设置 `HF_ENDPOINT=https://hf-mirror.com` 加速）。
+- **零配置整合包**：不熟悉 Python 环境的谱师可直接前往 [GitHub Releases](https://github.com/PurpleDuck810/Dynaria/releases) 下载 `Dynaria-v1.1.5-Portable.zip` 双击运行。
+- **手动下载**：也可从 Hugging Face 手动下载 `v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt`、`reb_diff_estimator.pt` 放入 `models/` 目录。
 
 ---
 
@@ -185,7 +188,6 @@ Dynaria/
 ## 后续路线图与生态接入（Roadmap）
 
 - **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 **DyNode** 制谱编辑器的工具化与工作流集成工作将由 **jerry1031** 负责推进，进一步降低社区谱师的使用门槛。
-- **Hugging Face 权重托管**：后续将 `v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt` 与 `reb_diff_estimator.pt` 统一发布至 Hugging Face，并支持推理脚本一键自动拉取。
 - **架构演进**：探索非均匀变速网格、低中难度蒸馏、端到端连续滑轨轨迹头及面向更多音游社区的通用适配层。
 
 ---

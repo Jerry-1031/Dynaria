@@ -57,6 +57,7 @@ from scripts.preprocess import STEMS, extract_4stems_v11_from_paths, separate_st
 from scripts.render_compare import clip_xml_bytes
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.front_features import align_mert_to_grid, compute_macro_features
+from src.hf_weights import ensure_dynaria_weight
 from src.midi_side import (
     apply_midi_skeleton_refinement,
     build_midi_grid_context,
@@ -121,16 +122,22 @@ def init_core_models() -> None:
     if _UNI_BASE is not None or _UNI_GIGA is not None:
         return
 
-    if UNI_BASE_CKPT.exists():
-        ck = torch.load(UNI_BASE_CKPT, map_location="cpu", weights_only=False)
+    models_dir = ROOT_DIR / "models"
+    base_p = ensure_dynaria_weight("v11_unified_best.pt", models_dir, required=False)
+    giga_p = ensure_dynaria_weight("v11_unified_giga1415.pt", models_dir, required=False)
+    lay_p = ensure_dynaria_weight("v11_layout_best.pt", models_dir, required=True)
+    ensure_dynaria_weight("reb_diff_estimator.pt", models_dir, required=False)
+
+    if base_p.exists():
+        ck = torch.load(base_p, map_location="cpu", weights_only=False)
         _STYLE_MAP = ck.get("style_map", {"DEFAULT": 0})
         _BASE_BEST_TH = float(ck.get("best_th_front", 0.50))
         _GRID_DIV = int(ck["model_cfg"]["grid_div"])
         _UNI_BASE = UnifiedOnsetV11(**ck["model_cfg"]).to(_DEVICE).eval()
         _UNI_BASE.load_state_dict(ck["model_state"])
 
-    if UNI_GIGA_CKPT.exists():
-        ck_g = torch.load(UNI_GIGA_CKPT, map_location="cpu", weights_only=False)
+    if giga_p.exists():
+        ck_g = torch.load(giga_p, map_location="cpu", weights_only=False)
         if not _STYLE_MAP or len(_STYLE_MAP) <= 1:
             _STYLE_MAP = ck_g.get("style_map", {"DEFAULT": 0})
         _GIGA_BEST_TH = float(ck_g.get("best_th_front", 0.46))
@@ -140,12 +147,10 @@ def init_core_models() -> None:
 
     if _UNI_BASE is None and _UNI_GIGA is None:
         raise FileNotFoundError(
-            "未在 models/ 目录找到 v11_unified_best.pt 或 v11_unified_giga1415.pt，请确认权重已完整放入。"
+            "未在 models/ 目录找到 v11_unified_best.pt 或 v11_unified_giga1415.pt，且自动下载失败。"
         )
 
-    if not LAYOUT_CKPT.exists():
-        raise FileNotFoundError("未在 models/ 目录找到 v11_layout_best.pt。")
-    lay_ck = torch.load(LAYOUT_CKPT, map_location="cpu", weights_only=False)
+    lay_ck = torch.load(lay_p, map_location="cpu", weights_only=False)
     _GRAMMAR_ENABLED = bool(lay_ck.get("grammar_enabled", False))
     _SIDE_AWARE_LAYOUT = bool(lay_ck.get("side_aware", False))
     _LAYOUT_MODEL = FrontLayoutTransformer(**lay_ck["model_cfg"]).to(_DEVICE).eval()
