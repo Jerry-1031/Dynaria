@@ -2,11 +2,11 @@
 
 ## 简介
 
-本项目是**面向三面下落音游 Dynamix / Dynamite 的 AI 辅助写谱框架**，提供从音频特征提取、数据去重质检、两阶段三面联合训练、DPO 手感偏好对齐到端到端 XML 谱面生成的完整开源管线。同时可作为统一的训练方法论迁移到移动端下落式音游上。
+本项目是**面向三面下落音游 Dynamix / Dynamite 的 AI 辅助写谱框架**，同时可作为统一的训练方法论迁移到移动端下落式音游上。
 
-命名灵感来源：Dynaria = Dynamix + Aria（咏叹调），将 Dynamix 独有的三面下落特性视作“双手协同演奏的统一乐器”。
+> *Dynaria = Dynamix + Aria（咏叹调）*——将 Dynamix 独有的正面 + 左/右三面下落视作「双手协同演奏的统一乐器」，提供从音频特征提取、数据去重质检、两阶段三面联合训练、DPO 手感偏好对齐到端到端 XML 谱面生成的完整开源管线。
 
-谱面预览：[恶果-consequences- GIGA](https://www.bilibili.com/video/BV1bb2FzjE5x/)
+**谱面实机预览**：[恶果-consequences- GIGA（Bilibili）](https://www.bilibili.com/video/BV1bb2FzjE5x/)
 
 ## 系统架构
 
