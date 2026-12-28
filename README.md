@@ -1,10 +1,24 @@
 # Dynaria
 
-**面向 Dynamix / Dynamite 社区的三面统一 AI 辅助写谱框架与全音游可迁移训练方法论（V1.1.5）**
+## 简介
 
-> *Dynaria = Dynamix + Aria（咏叹调）*——将 Dynamix 独有的正面 + 左/右三面下落视作「双手协同演奏的统一乐器」，提供从音频特征提取、数据去重质检、两阶段三面联合训练、DPO 手感偏好对齐到端到端 XML 谱面生成的完整开源管线。
+本项目是**面向三面下落音游 Dynamix / Dynamite 的 AI 辅助写谱框架**，提供从音频特征提取、数据去重质检、两阶段三面联合训练、DPO 手感偏好对齐到端到端 XML 谱面生成的完整开源管线。同时可作为统一的训练方法论迁移到移动端下落式音游上。
 
----
+命名灵感来源：Dynaria = Dynamix + Aria（咏叹调），将 Dynamix 独有的三面下落特性视作“双手协同演奏的统一乐器”。
+
+谱面预览：[恶果-consequences- GIGA](https://www.bilibili.com/video/BV1bb2FzjE5x/)
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    A["输入音频 (MP3/WAV/OGG)"] --> B["Demucs 4-Stems (81维/轨)<br/>+ MERT-v1-95M + 28维宏特征<br/>+ Basic Pitch MIDI"]
+    B --> C["阶段一：UnifiedOnsetV11<br/>(TCN + BiGRU + 真实CFG + MeterHead)"]
+    C --> D["三面联合骨架解码<br/>正面骨架 + 左右 PAD/MIXER 防放置滑轨"]
+    D -->|"8维实时侧板占手 side_cond"| E["阶段二：FrontLayoutTransformer V1.1<br/>(事件级自回归 + DPO 手感对齐)"]
+    E --> F["CHAIN 机制精修 & 尾杀蓝起红滑<br/>+ 三面物理体检"]
+    F --> G["导出标准 Dynamix CMap XML"]
+```
 
 ## 核心特性
 
@@ -24,33 +38,6 @@
 5. **跨音游社区可迁移方法论**
    - 完整技术设计、踩坑复盘与向 Phigros / Arcaea / 4K / CHUNITHM / Malody 等音游迁移的指南详见 [docs/METHODOLOGY.md](docs/METHODOLOGY.md)。
 
----
-
-## 系统架构
-
-```mermaid
-flowchart LR
-    A["输入音频 (MP3/WAV/OGG)"] --> B["Demucs 4-Stems (81维/轨)<br/>+ MERT-v1-95M + 28维宏特征<br/>+ Basic Pitch MIDI"]
-    B --> C["阶段一：UnifiedOnsetV11<br/>(TCN + BiGRU + 真实CFG + MeterHead)"]
-    C --> D["三面联合骨架解码<br/>正面骨架 + 左右 PAD/MIXER 防放置滑轨"]
-    D -->|"8维实时侧板占手 side_cond"| E["阶段二：FrontLayoutTransformer V1.1<br/>(事件级自回归 + DPO 手感对齐)"]
-    E --> F["CHAIN 机制精修 & 尾杀蓝起红滑<br/>+ 三面物理体检"]
-    F --> G["导出标准 Dynamix CMap XML"]
-```
-
----
-
-## 盲测基准（V1.1.5，严格 MERT 音频指纹跨曲去重）
-
-| 模型阶段 | 验证集规模（纯盲测） | 核心指标 |
-| :--- | :--- | :--- |
-| **阶段一 通用底模**（`v11_unified_best.pt`） | 176 谱（`±22ms` 严格容差） | 正面 F1 `74.45%`（P `68.6%` / R `81.3%`），并集 F1 `80.14%`，键宽 ±1 `88.35%` |
-| **阶段一 GIGA 14–15 专精**（`v11_unified_giga1415.pt`） | 74 谱（均定数 `14.71`，`±22ms`） | 正面 F1 **`78.13%`**（P `73.4%` / R `83.5%`），并集 F1 **`82.40%`** |
-| **阶段二 感知侧板排键**（`v11_layout_best.pt`） | 173 谱 | 左右手准确率 `82.9%`，Chain F1 `99.2%`，DPO 胜率 **`88.1%`**，原生避让率 **`90.1%`** |
-| **端到端标杆实测**（《恶果-consequences-》 / 曲师：Particulate，210 BPM，已获授权） | 对照谱师精修版（`±22ms`） | 全曲 F1 **`82.78%`**（P **`85.61%`** / R `80.14%`），Drop 2A 达 **`93.90%`** |
-
----
-
 ## 环境安装
 
 推荐使用 Python `3.10+` 与支持 CUDA 的 PyTorch 环境：
@@ -59,6 +46,7 @@ flowchart LR
 git clone https://github.com/PurpleDuck810/Dynaria.git
 cd Dynaria
 
+# 0. （可选）创建虚拟环境
 python -m venv .venv
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
@@ -72,9 +60,7 @@ pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 ```
 
----
-
-## 预训练权重（Hugging Face 已发布）
+## 预训练权重
 
 预训练权重已托管至 Hugging Face：[https://huggingface.co/PurpleDuck810/Dynaria](https://huggingface.co/PurpleDuck810/Dynaria)
 
@@ -82,9 +68,7 @@ pip install -r requirements.txt
 - **零配置整合包**：不熟悉 Python 环境的谱师可直接前往 [GitHub Releases](https://github.com/PurpleDuck810/Dynaria/releases) 下载 `Dynaria-v1.1.5-Portable.zip` 双击运行。
 - **手动下载**：也可从 Hugging Face 手动下载 `v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt`、`reb_diff_estimator.pt` 放入 `models/` 目录。
 
----
-
-## 快速推理（端到端生成 Dynamix XML）
+## 快速推理：端到端生成 Dynamix XML
 
 ```bash
 python scripts/generate_v11.py \
@@ -112,33 +96,6 @@ python scripts/generate_v11.py \
 ```bash
 python scripts/validate_xml.py outputs/MySong_GIGA145.xml
 ```
-
----
-
-## 从零训练管线（复现与社区自训）
-
-如果你希望使用自有/已授权谱面数据集复现或适配其他定数/风格：
-
-```bash
-# 1. 准备数据：将谱面压缩包放入 data/raw/，按需配置 configs/exclude_charts.json 与 dpo_negative_charts.json（参考 .example.json）
-
-# 2. 提取 V1.1 81维四轨声学特征与标签（自动折半倍速卷轴 BPM、精确校正 m_timeOffset）
-python scripts/preprocess_v11.py
-
-# 3. 提取 MERT-v1-95M 音乐表征（写入 data/mert/）
-python scripts/extract_mert.py
-
-# 4. 训练阶段一：三面统一底模（自动执行 MERT 跨曲去重切分与 ons_lift 质量门控）
-python scripts/train_v11_unified.py
-
-# 5. （可选）微调阶段一 GIGA 14–15 专精权重（启用 +1/32 红滑键预测头）
-python scripts/finetune_v11_giga1415.py
-
-# 6. 训练阶段二：感知侧板无轨自回归排键 + DPO 偏好对齐
-python scripts/train_v11_layout.py
-```
-
----
 
 ## 目录结构
 
@@ -169,11 +126,45 @@ Dynaria/
 └── LICENSE
 ```
 
----
+## 开发说明：盲测基准
 
-## 当前局限性与已知边界（Limitations）
+使用 v1.1.5 版本测试。
 
-本项目定位为**高质量 AI 打底与社区研究框架**，而非完全替代人类谱师。当前 V1.1.5 存在以下明确局限：
+| 模型阶段 | 验证集规模（纯盲测） | 核心指标 |
+| :--- | :--- | :--- |
+| **阶段一 通用底模**（`v11_unified_best.pt`） | 176 谱（`±22ms` 严格容差） | 正面 F1 `74.45%`（P `68.6%` / R `81.3%`），并集 F1 `80.14%`，键宽 ±1 `88.35%` |
+| **阶段一 GIGA 14–15 专精**（`v11_unified_giga1415.pt`） | 74 谱（均定数 `14.71`，`±22ms`） | 正面 F1 **`78.13%`**（P `73.4%` / R `83.5%`），并集 F1 **`82.40%`** |
+| **阶段二 感知侧板排键**（`v11_layout_best.pt`） | 173 谱 | 左右手准确率 `82.9%`，Chain F1 `99.2%`，DPO 胜率 **`88.1%`**，原生避让率 **`90.1%`** |
+| **实测写谱**（《恶果-consequences-》 / 曲师：Particulate，210 BPM，已获授权） | 对照谱师精修版（`±22ms`） | 全曲 F1 **`82.78%`**（P **`85.61%`** / R `80.14%`），Drop 2A 达 **`93.90%`** |
+
+## 复现与自主训练
+
+如果你希望使用自有/已授权谱面数据集复现或适配其他定数/风格：
+
+```bash
+# 1. 准备数据：将谱面压缩包放入 data/raw/，按需配置 configs/exclude_charts.json 与 dpo_negative_charts.json（参考 .example.json）
+
+# 2. 提取 V1.1 81维四轨声学特征与标签（自动折半倍速卷轴 BPM、精确校正 m_timeOffset）
+python scripts/preprocess_v11.py
+
+# 3. 提取 MERT-v1-95M 音乐表征（写入 data/mert/）
+python scripts/extract_mert.py
+
+# 4. 训练阶段一：三面统一底模（自动执行 MERT 跨曲去重切分与 ons_lift 质量门控）
+python scripts/train_v11_unified.py
+
+# 5. （可选）微调阶段一 GIGA 14–15 专精权重（启用 +1/32 红滑键预测头）
+python scripts/finetune_v11_giga1415.py
+
+# 6. 训练阶段二：感知侧板无轨自回归排键 + DPO 偏好对齐
+python scripts/train_v11_layout.py
+```
+
+## 当前局限性
+
+本项目定位为**高质量 AI 打底与社区研究框架**，而非完全替代人类谱师。
+
+当前 V1.1.5 存在以下明确局限：
 
 1. **定数区间偏向高难（`Lv.14–15` 为主）**：高质量训练样本高度集中在 `MEGA 13–GIGA 15`，目前仅对 `Lv.14–15` 做了专精微调；`Lv.11–12` 及更低难度因优质样本稀疏，配键克制感与定数稳定度弱于高难区间。
 2. **仅原生支持恒定 BPM 与常规 `4/4` 拍**：预处理与推理网格默认恒定 BPM，暂不支持中途变速（BPM Change）、复杂变拍号（如 `5/4`、`7/8`）及强演出类谱面。
@@ -183,21 +174,17 @@ Dynaria/
 4. **宏观演出与部分手感仍依赖后处理协同**：模型擅长单乐句内的采音与顺手走位，但缺乏资深谱师的「全曲主题呼应、视觉对称演出与刻意留白」意识；MIXER 防放置动态滑轨、高密尾杀蓝起红滑减负及双押防复读目前由模型与后处理规则协同完成，尚未完全端到端涌现。
 5. **定数体检与硬件门槛**：内置定数预测模型主要反映密度与并发负载，未充分刻画单手耐力、纵连读谱与极端协调难度，结果仅供参考；端到端推理（Demucs + MERT + Basic Pitch）推荐使用 `>= 8GB` 显存的 NVIDIA GPU，纯 CPU 推理耗时较长。
 
----
+## 后续路线图与生态接入
 
-## 后续路线图与生态接入（Roadmap）
-
-- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 **DyNode** 制谱编辑器的工具化与工作流集成工作将由 **jerry1031** 负责推进，进一步降低社区谱师的使用门槛。
+- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 DyNode 制谱编辑器的工具化与工作流集成工作将由 [Jerry1031](https://github.com/Jerry-1031) 负责推进，预计在原 [Dynode](https://github.com/NordLandeW/DyNode) 的分支 [Jerry-1031/DyNode](https://github.com/Jerry-1031/DyNode) 上继续开发。
 - **架构演进**：探索非均匀变速网格、低中难度蒸馏、端到端连续滑轨轨迹头及面向更多音游社区的通用适配层。
 
----
-
-## 致谢（Credits）
+## 致谢
 
 - **核心协助者**：
-  - **Xenokega**：项目早期核心训练谱面数据集提供者与多轮精修对照反馈
-  - **jerry1031**：社区代表谱参考与资料整理，并将负责后续 **DyNode** 接入与工具化集成工作
-- **特别鸣谢**：感谢曲师 **Particulate** 授权提供端到端标杆测试曲目《恶果-consequences-》！
+  - **[Xenokega](https://github.com/Xenokega)**：项目早期核心训练谱面数据集提供者与多轮精修对照反馈
+  - **[Jerry1031](https://github.com/Jerry-1031)**：社区代表谱参考与资料整理，并将负责后续 DyNode 接入与工具化集成工作
+- **特别鸣谢**：感谢曲师 **Particulate** 授权提供测试曲目《恶果-consequences-》！
 - **社区支持**：感谢 **Dynamite 社区玩家与谱师** 提供的定数参考、反馈与帮助！
 - 详细署名与第三方开源组件致谢请见 [CREDITS.md](CREDITS.md)。
 
