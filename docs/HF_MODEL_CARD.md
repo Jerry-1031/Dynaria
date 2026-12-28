@@ -71,6 +71,11 @@ python scripts/generate_v11.py \
 - **定位与局限**：定位为高质量 AI 打底辅助工具，在 `Lv.14–15` GIGA 区间表现最佳；当前仅原生支持恒定 BPM 与常规 `4/4` 拍，中低难样本相对稀疏，极端失真混音与连奏 Lead 仍有误差，建议导出 `.xml` 后导入 DyNode 二次精修。
 - **DyNode 编辑器集成**：后续将 Dynaria 接入 **DyNode** 制谱编辑器的工具化与工作流集成工作将由 **jerry1031** 负责推进。
 
+## 人工反馈与精修投稿（Human Feedback）
+
+- **邮箱投稿**：`2760833917@qq.com`（欢迎发送 AI 初稿 `.xml` + 人工精修 `.xml` 对照、问题小节与手感建议，请勿附带未授权版权音频；被采纳的反馈将征询署名并写入 `CREDITS.md`）
+- **GitHub Issues**：[https://github.com/PurpleDuck810/Dynaria/issues](https://github.com/PurpleDuck810/Dynaria/issues)
+
 ## 致谢（Credits）
 
 - **核心协助者**：**Xenokega**（早期核心训练谱面数据集与多轮精修对照反馈）、**jerry1031**（社区代表谱筛选参考及后续 DyNode 工具化集成）

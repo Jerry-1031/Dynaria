@@ -968,7 +968,8 @@ def build_ui() -> gr.Blocks:
         gr.Markdown(
             "---\n"
             "**定位与致谢**：Dynaria定位为Dynamix/Dynamite三面AI辅助打底与研究工具（高难Lv.14–15表现最佳，建议导入DyNode二次精修）。"
-            "特别鸣谢核心协助者**Xenokega**、**jerry1031**与**Dynamite社区玩家与谱师**，以及开源组件`Demucs`、`MERT-v1-95M`、`Basic Pitch`、`DynaChartView`。"
+            "特别鸣谢核心协助者**Xenokega**、**Jerry1031**与**Dynamite社区玩家与谱师**，以及开源组件`Demucs`、`MERT-v1-95M`、`Basic Pitch`、`DynaChartView`。\n\n"
+            "**人工反馈与精修投稿（Human Feedback）**：遇到漏采/手感问题或愿分享「AI初稿.xml + 人工精修.xml」对照，欢迎发送至邮箱`2760833917@qq.com`或提交[GitHub Issue](https://github.com/PurpleDuck810/Dynaria/issues)。"
         )
 
         file_in.change(on_file_uploaded, inputs=[file_in, time_sig_in], outputs=[bpm_in, start_bar_in, song_status])

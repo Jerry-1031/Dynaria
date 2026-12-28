@@ -179,6 +179,16 @@ python scripts/train_v11_layout.py
 - **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 DyNode 制谱编辑器的工具化与工作流集成工作将由 [Jerry1031](https://github.com/Jerry-1031) 负责推进，预计在原 [Dynode](https://github.com/NordLandeW/DyNode) 的分支 [Jerry-1031/DyNode](https://github.com/Jerry-1031/DyNode) 上继续开发。
 - **架构演进**：探索非均匀变速网格、低中难度蒸馏、端到端连续滑轨轨迹头及面向更多音游社区的通用适配层。
 
+## 人工反馈与精修投稿（Human Feedback）
+
+Dynaria 的采音校准与 DPO 手感对齐高度依赖真实谱师与玩家的反馈。如果你在使用过程中遇到漏采、误采、手感瑕疵，或者基于 Dynaria 生成的初稿完成了人工精修，非常欢迎通过以下入口提交反馈：
+
+- **邮箱投稿（推荐，适合附带对照 `.xml` 与截图）**：`2760833917@qq.com`
+  - 建议邮件标题注明：`[Dynaria Feedback] 曲风/BPM/定数`（例如 `[Dynaria Feedback] Complextro 128BPM Lv14.1`）
+  - 欢迎附带：**AI 初稿 `.xml` + 人工精修 `.xml` 对照**、问题小节编号与简要修改说明（请勿附带未获授权的版权音频文件）
+  - 所有被采纳用于后续训练或评估的精修对照，均会严格征询署名意愿并写入 [CREDITS.md](CREDITS.md)
+- **GitHub Issues（适合公开讨论与 Bug 报告）**：[提交 Human Feedback Issue](https://github.com/PurpleDuck810/Dynaria/issues/new?template=human_feedback.md)
+
 ## 致谢
 
 - **核心协助者**：
