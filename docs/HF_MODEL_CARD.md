@@ -16,6 +16,7 @@ tags:
 
 **Dynaria** 是面向 **Dynamix / Dynamite** 社区的三面统一 AI 辅助写谱框架（`Dynaria = Dynamix + Aria`），同时开源了面向全音游社区可迁移的两阶段采音 + 排键 + DPO 训练方法论。
 
+- **Bilibili 实机预览视频**：[https://www.bilibili.com/video/BV1bb2FzjE5x](https://www.bilibili.com/video/BV1bb2FzjE5x)
 - **GitHub 源码、方法论白皮书与 Windows 一键绿色整合包**：[https://github.com/PurpleDuck810/Dynaria](https://github.com/PurpleDuck810/Dynaria)
 
 ---
