@@ -727,6 +727,7 @@ def main() -> None:
             miss_th=0.86,
             stage1_th=th_f,
             midi_protected_steps=(midi_protected_steps if midi_protected_steps else None),
+            skip_miss_mask=pure_trip_step_mask,
             start_bar_filter=args.start_bar,
             end_bar_filter=args.end_bar,
         )

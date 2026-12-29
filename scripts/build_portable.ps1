@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 
 # 动态定位仓库根目录与用户缓存目录（零硬编码本机路径）
 $Root = Split-Path -Parent $PSScriptRoot
-$Version = "v1.1.5"
+$Version = "v1.1.6"
 $PkgName = if ($IncludeOfflineCache) { "Dynaria-$Version-Portable-Offline" } else { "Dynaria-$Version-Portable" }
 $PkgDir = Join-Path $Root "release\$PkgName"
 $ZipPath = Join-Path $Root "release\$PkgName.zip"
@@ -182,7 +182,7 @@ pause
 
 @'
 ================================================================
-  Dynaria V1.1.5 — Dynamix 三面统一 AI 辅助写谱助手（绿色便携联网版）
+  Dynaria V1.1.6 — Dynamix 三面统一 AI 辅助写谱助手（绿色便携联网版）
   项目主页：https://github.com/PurpleDuck810/Dynaria
 ================================================================
 
@@ -190,9 +190,10 @@ pause
 1. 将本压缩包完整解压到任意不含中文/特殊符号的路径（例如 D:\Dynaria）。
 2. 双击「启动Dynaria写谱助手.bat」，等待约 5~10 秒，浏览器将自动打开中文界面
    （若未自动弹出，在浏览器地址栏输入 http://127.0.0.1:7860 即可）。
-3. 本整合包已内置免安装 Python、Dynaria V1.1.5 全部核心模型权重与 ONNX Basic Pitch，
-   无需手动安装 Python 环境。首次导入新歌时会自动联网下载开源音频底座 HTDemucs
-   与 MERT-v1-95M（合计约 440MB，自动缓存在本目录 hf_cache/，后续完全离线运行）。
+3. 本整合包已内置免安装 Python、Dynaria V1.1.6 全部核心模型权重（含虚拟打击音效
+   听审模型 HitsoundCritic）与 ONNX Basic Pitch，无需手动安装 Python 环境。首次
+   导入新歌时会自动联网下载开源音频底座 HTDemucs 与 MERT-v1-95M（合计约 440MB，
+   自动缓存在本目录 hf_cache/，后续完全离线运行）。
    * 若国内直连 HuggingFace 较慢，右键编辑「启动Dynaria写谱助手.bat」，
      去掉 `REM set "HF_ENDPOINT=https://hf-mirror.com"` 前的 `REM` 即可加速下载。
 
@@ -218,6 +219,7 @@ pause
   恒定 BPM 与常规 4/4 拍，建议导入 DyNode 二次精修后再投稿。
 - 核心协助者：Xenokega、jerry1031
 - 社区致谢：感谢 Dynamite 社区玩家与谱师的支持与反馈！
+- 人工反馈与精修投稿：2760833917@qq.com 或 GitHub Issues
 - 开源组件：Demucs (MIT)、MERT-v1-95M (MIT)、Basic Pitch (Apache-2.0)、DynaChartView (MIT)。
 ================================================================
 '@ | Set-Content -Path "$PkgDir\使用说明.txt" -Encoding UTF8
@@ -225,10 +227,10 @@ pause
 # 清理 __pycache__ 与无用临时缓存以压缩体积
 Get-ChildItem -Path $PkgDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-Write-Output "=== 6. 独立环境自检（使用整合包自带 Python 验证零报错加载 V1.1.5 模型与 WebUI） ==="
+Write-Output "=== 6. 独立环境自检（使用整合包自带 Python 验证零报错加载 V1.1.6 模型与 WebUI） ==="
 $env:HF_HOME = "$PkgDir\hf_cache"
 $env:PATH = "$PkgDir\tools;$PkgDir\python;$PkgDir\python\Scripts;$env:PATH"
-& $PyExe -c "import sys; sys.path.insert(0, r'$PkgDir'); import app, demucs, onnxruntime, basic_pitch; app.init_core_models(); demo = app.build_ui(); print('[PORTABLE SMOKE PASS] V1.1.5 base=', app._UNI_BASE is not None, 'giga=', app._UNI_GIGA is not None, 'layout=', app._LAYOUT_MODEL is not None)"
+& $PyExe -c "import sys; sys.path.insert(0, r'$PkgDir'); import app, demucs, onnxruntime, basic_pitch; app.init_core_models(); demo = app.build_ui(); print('[PORTABLE SMOKE PASS] V1.1.6 base=', app._UNI_BASE is not None, 'giga=', app._UNI_GIGA is not None, 'layout=', app._LAYOUT_MODEL is not None, 'critic=', app._CRITIC_MODEL is not None)"
 if ($LASTEXITCODE -ne 0) { throw "整合包自检失败！" }
 
 $totalMB = (Get-ChildItem -Path $PkgDir -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB

@@ -312,6 +312,7 @@ def apply_hitsound_critic_to_skeleton(
     miss_th: float = 0.82,
     stage1_th: float = 0.45,
     midi_protected_steps: Optional[set] = None,
+    skip_miss_mask: Optional[np.ndarray] = None,
     start_bar_filter: Optional[float] = None,
     end_bar_filter: Optional[float] = None,
 ) -> Tuple[List[Dict], Dict[str, float]]:
@@ -462,6 +463,8 @@ def apply_hitsound_critic_to_skeleton(
         final_occ = set(new_groups.keys())
         s1_floor = max(0.22, float(stage1_th) * 0.65)
         for st in range(2, t_len - 2):
+            if skip_miss_mask is not None and st < len(skip_miss_mask) and bool(skip_miss_mask[st]):
+                continue
             if st in final_occ or (st - 1) in final_occ or (st + 1) in final_occ:
                 continue
             if not _is_legal_musical_step(st, grid_div):
