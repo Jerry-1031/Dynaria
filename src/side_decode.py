@@ -744,17 +744,27 @@ def apply_front_side_handshake(
                 stats["side_spotlight_handoff"] += 1
                 continue
 
-        # 1. 异侧空间避让微调（统一按中心坐标 center = left_edge + 0.5 * wid 计算）
+        # 1. 异侧空间避让微调（统一按中心坐标 center = left_edge + 0.5 * wid 计算，且严禁把音符推进活跃黄条体）
         wid = float(ev.get("wid", 1.0))
         center = float(ev["pos"]) + 0.5 * wid
+        cand_pos = None
         if hit_l is not None and center < 1.65:
             new_center = min(5.0 - 0.5 * wid, center + 0.90)
-            ev["pos"] = round(new_center - 0.5 * wid, 4)
-            stats["front_nudged_away"] += 1
+            cand_pos = round(new_center - 0.5 * wid, 4)
         elif hit_r is not None and center > 3.35:
             new_center = max(0.5 * wid, center - 0.90)
-            ev["pos"] = round(new_center - 0.5 * wid, 4)
-            stats["front_nudged_away"] += 1
+            cand_pos = round(new_center - 0.5 * wid, 4)
+
+        if cand_pos is not None:
+            hits_active_hold = any(
+                str(o["type"]).upper() == "HOLD"
+                and (float(o["time"]) - 0.015) <= k_bar <= (float(o.get("end_time", o["time"])) + 0.045)
+                and max(cand_pos, float(o["pos"]) - 0.08) < min(cand_pos + wid, float(o["pos"]) + float(o.get("wid", 1.0)) + 0.08)
+                for o in new_front
+            )
+            if not hits_active_hold:
+                ev["pos"] = cand_pos
+                stats["front_nudged_away"] += 1
 
     if drop_indices:
         new_front = [e for idx, e in enumerate(new_front) if idx not in drop_indices]

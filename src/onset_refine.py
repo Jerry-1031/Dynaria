@@ -701,24 +701,133 @@ def refine_v05_skeleton(
     return refined, stats
 
 
+def estimate_accurate_bpm(audio_path: str) -> float:
+    """高精度全曲 BPM 估算器（解决 librosa 默认 beat_track 4/3x、1.5x 谐波误判与离散 tempogram 量化偏差）。
+
+    算法：
+    1. 提取全曲 22.05kHz 起音包络与 tempogram 局部峰，展开 0.5/0.75/1.0/1.333/1.5/2.0 倍谐波候选；
+    2. 在候选邻域执行粗搜（±3 BPM, 0.5 步长）与精搜（±0.6 BPM, 0.05 步长），用「整拍起音峰 − 1/4 弱拍基线」打分；
+    3. 对 [100, 215] 音游常见区间与精确整数 BPM 施以温和先验，返回精准 BPM。
+    """
+    import librosa
+
+    y, sr = librosa.load(str(audio_path), sr=22050, mono=True)
+    dur = len(y) / float(sr)
+    if dur < 4.0:
+        return 120.0
+    hop = 256
+    oenv = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
+    oenv = oenv / (float(np.percentile(oenv, 95)) + 1e-6)
+    fps = sr / float(hop)
+
+    tg = librosa.feature.tempogram(onset_envelope=oenv, sr=sr, hop_length=hop)
+    freqs = librosa.tempo_frequencies(tg.shape[0], sr=sr, hop_length=hop)
+    mean_tg = tg.mean(axis=1)
+    valid = (freqs >= 65.0) & (freqs <= 240.0)
+    v_freqs = freqs[valid]
+    v_tg = mean_tg[valid]
+
+    cands = set()
+    for i in range(1, len(v_tg) - 1):
+        if v_tg[i] >= v_tg[i - 1] and v_tg[i] >= v_tg[i + 1]:
+            cands.add(float(v_freqs[i]))
+    top_i = np.argsort(v_tg)[::-1][:6]
+    for i in top_i:
+        f = float(v_freqs[i])
+        for mult in (0.5, 0.75, 1.0, 4.0 / 3.0, 1.5, 2.0):
+            fm = f * mult
+            if 75.0 <= fm <= 235.0:
+                cands.add(fm)
+
+    sorted_c = sorted(cands)
+    merged: List[float] = []
+    for c in sorted_c:
+        if not merged or c - merged[-1] > 2.5:
+            merged.append(c)
+
+    n_oenv = len(oenv)
+
+    def _score_bpm(bpm_val: float, n_phases: int = 20) -> float:
+        spb = 60.0 / bpm_val
+        best_s = -1e9
+        for ph in np.linspace(0.0, spb, n_phases, endpoint=False):
+            g0 = np.arange(ph, dur - 0.05, spb)
+            if len(g0) < 4:
+                continue
+            i0 = np.clip(np.round(g0 * fps).astype(int), 0, n_oenv - 1)
+            p0 = float(np.maximum.reduce([
+                oenv[i0],
+                oenv[np.clip(i0 - 1, 0, n_oenv - 1)],
+                oenv[np.clip(i0 + 1, 0, n_oenv - 1)],
+            ]).mean())
+            g_off = np.arange(ph + spb * 0.25, dur - 0.05, spb)
+            ioff = np.clip(np.round(g_off * fps).astype(int), 0, n_oenv - 1)
+            p_off = float(oenv[ioff].mean()) if len(ioff) > 0 else 0.0
+            sc = p0 - 0.35 * p_off
+            if sc > best_s:
+                best_s = sc
+        return best_s
+
+    refined: List[Tuple[float, float]] = []
+    for c in merged:
+        lo, hi = max(75.0, c - 3.0), min(235.0, c + 3.0)
+        best_b, best_s = c, -1e9
+        for b in np.arange(round(lo * 2.0) / 2.0, hi + 0.01, 0.5):
+            s = _score_bpm(float(b), n_phases=20)
+            if s > best_s:
+                best_s, best_b = s, float(b)
+        refined.append((best_s, best_b))
+
+    refined.sort(reverse=True)
+    top_unique: List[Tuple[float, float]] = []
+    for s, b in refined:
+        if all(abs(b - ub) > 2.0 for _, ub in top_unique):
+            top_unique.append((s, b))
+        if len(top_unique) >= 6:
+            break
+
+    if not top_unique:
+        return 120.0
+
+    final_cands: List[Tuple[float, float]] = []
+    for _, b0 in top_unique:
+        best_b, best_s = b0, -1e9
+        for b in np.arange(b0 - 0.6, b0 + 0.601, 0.05):
+            s = _score_bpm(float(b), n_phases=32)
+            if abs(b - round(b)) < 0.03:
+                s += 0.008
+            if s > best_s:
+                best_s, best_b = s, float(b)
+        octave_prior = 1.02 if (100.0 <= best_b <= 215.0) else 1.0
+        final_cands.append((best_s * octave_prior, round(best_b, 2)))
+
+    final_cands.sort(reverse=True)
+    win = final_cands[0][1]
+    if abs(win - round(win)) <= 0.08:
+        win = float(round(win))
+    return float(win)
+
+
 def enforce_two_finger_solvability(
     skeleton: List[Dict],
     bpm: float,
     offset_sec: float,
     min_release_bar: float = 0.0625,
     max_fingers: int = 2,
+    max_front_fingers_during_hold: Optional[int] = None,
 ) -> Tuple[List[Dict], Dict[str, int]]:
     """指力可解硬约束（社区铁规矩：C/N/H 强制 max_fingers=2，MEGA/GIGA 多指模式可设 max_fingers=3 防长条叠爆）。
 
     数学保证任意时刻：当前在按 HOLD 数 + 当前拍新增并发音符数 <= max_fingers。
-    若手指已被 HOLD 占满，优先将最早开始的 HOLD 提前释放（至少留 1/16 小节换手空隙）；
-    若剩余空闲手指不足以容纳当前多押，自动截断保留主音符。
+    同时在正面存在活跃 HOLD 时，按 `max_front_fingers_during_hold`（默认 Lv<14 强制=2）限制并发单手多押，
+    彻底根治「长条按住中 58ms 内突塞单手双押（3指挤爆）」的诡异配置。
     """
     stats = {"chord_clamped": 0, "hold_trimmed": 0, "triple_dropped": 0}
     if not skeleton:
         return skeleton, stats
 
     max_f = max(1, int(max_fingers))
+    hold_cap = max(2, int(max_front_fingers_during_hold)) if max_front_fingers_during_hold is not None else max_f
     sec_per_bar = 60.0 / (bpm / 4.0)
     groups: Dict[float, List[Dict]] = {}
     for ev in skeleton:
@@ -744,7 +853,13 @@ def enforce_two_finger_solvability(
                 h_old["end_sec"] = h_old["end_bar"] * sec_per_bar + offset_sec
                 stats["hold_trimmed"] += 1
 
-        free_fingers = max(1, max_f - len(active_holds))
+        eff_cap = max_f
+        if active_holds:
+            eff_cap = min(eff_cap, hold_cap)
+            # 即使在高定数多指模式，也严禁在黄条刚起手 <=110ms 内突塞双押（极度诡异且反人类）
+            if any((t_sec - h["start_sec"]) <= 0.115 for h in active_holds):
+                eff_cap = min(eff_cap, 2)
+        free_fingers = max(1, eff_cap - len(active_holds))
 
         # 截断超出可用手指数的并发音符（优先保留 HOLD 或首颗主音符）
         if len(evs) > free_fingers:
@@ -905,14 +1020,20 @@ def guard_hold_tail_clearance(
     min_clearance_bar: float = 0.0625,
     min_hold_bar: float = 0.125,
 ) -> Tuple[List[Dict], Dict[str, int]]:
-    """长条防嵌套 + 尾判清场双重守护（根治「黄条里塞黄条」与「长条结尾塞一颗」）。
+    """长条防嵌套 + 尾判清场 + 黄条体横向防碰撞三重守护（根治「黄条里塞黄条」「长条结尾塞一颗」「蓝键插穿黄条体」）。
 
-    阶段 1（反嵌套黄条）：允许同起同落的对称双长条，但严禁交错嵌套长条（前一根黄条未结束就起新黄条）：
-    - 若提前 1/16 收尾前一根黄条仍 >= min_hold_bar，则优雅截断前条、前后顺序衔接；
-    - 否则将交错内嵌的后一根短黄条降回干净蓝 Tap（NORMAL），彻底消灭黄条里塞黄条。
-    阶段 2（尾判清场）：循环回退每根 HOLD 尾点，确保尾后 min_clearance_bar 内无任何贴脸撞键。
+    阶段 1（反嵌套黄条）：允许同起同落的对称双长条，但严禁交错嵌套长条（前一根黄条未结束就起新黄条）；
+    阶段 2（尾判清场）：循环回退每根 HOLD 尾点，确保尾后 min_clearance_bar 内无任何贴脸撞键；
+    阶段 3（黄条体横向防碰撞兜底）：数学保证全谱零黄条体横向重叠——凡在活跃黄条期间横向撞进
+    [h_pos - 0.08, h_pos + h_wid + 0.08] 的音符，优先平移至最近无碰撞合法空位（避开同拍兄弟键与全部活跃黄条），
+    若被多押完全夹死则优雅提前收尾该黄条。
     """
-    stats = {"nested_holds_fixed": 0, "hold_tails_trimmed": 0, "short_holds_to_tap": 0}
+    stats = {
+        "nested_holds_fixed": 0,
+        "hold_tails_trimmed": 0,
+        "short_holds_to_tap": 0,
+        "hold_body_overlaps_fixed": 0,
+    }
     if not face_events:
         return face_events, stats
 
@@ -993,6 +1114,80 @@ def guard_hold_tail_clearance(
         if trimmed:
             h["end_time"] = ed
             stats["hold_tails_trimmed"] += 1
+
+    # 阶段 3：黄条体横向防碰撞终审（绝不允许任何音符在活跃黄条期间横向插穿黄条体）
+    def _boxes_overlap(p1: float, w1: float, p2: float, w2: float, pad: float = 0.0) -> bool:
+        return max(p1 - pad, p2) < min(p1 + w1 + pad, p2 + w2) - 1e-5
+
+    for i, e in enumerate(evs):
+        et = float(e["time"])
+        ee = float(e.get("end_time", et))
+        ep = float(e["pos"])
+        ew = float(e.get("wid", 1.0))
+
+        # 找出所有在时刻 et（或音符持续期间）处于活跃状态的其他黄条
+        blocking_holds = []
+        for j, h in enumerate(evs):
+            if j == i or str(h["type"]).upper() != "HOLD":
+                continue
+            hs = float(h["time"])
+            he = float(h.get("end_time", hs))
+            if he <= hs + 1e-4:
+                continue
+            if hs - 0.015 <= et <= he + 0.045 or (str(e["type"]).upper() == "HOLD" and max(et, hs) <= min(ee, he) + 0.015):
+                blocking_holds.append((j, h))
+
+        if not blocking_holds:
+            continue
+
+        # 判断当前横坐标是否与任一活跃黄条存在横向重叠（含 0.06 安全余量防贴边）
+        colliding = [
+            (j, h) for j, h in blocking_holds
+            if _boxes_overlap(float(h["pos"]), float(h.get("wid", 1.0)), ep, ew, pad=0.06)
+        ]
+        if not colliding:
+            continue
+
+        # 收集同拍兄弟音符，确保平移后不撞同拍音符
+        siblings = [
+            o for k, o in enumerate(evs)
+            if k != i and abs(float(o["time"]) - et) <= 0.015
+        ]
+
+        # 在 [0.0, 5.0 - ew] 按 0.2 步长搜索距离原位最近、且与全部活跃黄条和同拍兄弟均无碰撞的合法坐标
+        max_p = max(0.0, 5.0 - ew)
+        grid_cands = [round(x * 0.2, 2) for x in range(int(round(max_p / 0.2)) + 1)]
+        best_p = None
+        best_dist = 1e9
+        for pad_try in (0.18, 0.02):
+            for cp in grid_cands:
+                if any(_boxes_overlap(float(h["pos"]), float(h.get("wid", 1.0)), cp, ew, pad=pad_try) for _, h in blocking_holds):
+                    continue
+                if any(_boxes_overlap(float(s["pos"]), float(s.get("wid", 1.0)), cp, ew, pad=0.05) for s in siblings):
+                    continue
+                d = abs(cp - ep)
+                if d < best_dist:
+                    best_dist = d
+                    best_p = cp
+            if best_p is not None:
+                break
+
+        if best_p is not None:
+            e["pos"] = best_p
+            stats["hold_body_overlaps_fixed"] += 1
+        else:
+            # 极端情形（多押把全屏夹满）：提前安全收尾撞上的旧黄条
+            for j, h in colliding:
+                hs = float(h["time"])
+                new_ed = round(np.floor((et - min_clearance_bar) * 16.0 + 1e-4) / 16.0, 6)
+                if new_ed - hs >= min_hold_bar - 1e-4:
+                    h["end_time"] = new_ed
+                    stats["hold_tails_trimmed"] += 1
+                else:
+                    h["type"] = "NORMAL"
+                    h["end_time"] = hs
+                    stats["short_holds_to_tap"] += 1
+                stats["hold_body_overlaps_fixed"] += 1
 
     return evs, stats
 

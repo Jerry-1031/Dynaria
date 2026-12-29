@@ -126,13 +126,18 @@ def assign_hands_front(notes: List[FrontNoteBrief]) -> List[int]:
 
 
 class HandStateMachine:
-    """推理期实时双手物理护栏：采样前屏蔽反人类交叉、Hold冲突、同帧重叠与超速瞬移。"""
+    """推理期实时双手物理护栏：采样前屏蔽反人类交叉、Hold冲突/黄条体碰撞、同帧重叠、超速瞬移与误触微纵连。"""
 
     def __init__(self, two_finger_mode: bool = True) -> None:
         self.two_finger_mode = two_finger_mode
         self.pos_bin = [5, 15]         # 初始左手 1.5 (bin 5), 右手 3.5 (bin 15)
         self.last_time = [-10.0, -10.0]
         self.hold_until = [-10.0, -10.0]
+        self.hold_pos_bin = [-1, -1]
+        self.last_note_type = ["", ""]
+        self.last_any_bin = -1
+        self.last_any_time = -10.0
+        self.last_any_type = ""
         self.chord_used_bins: List[int] = []
         self.chord_time = -10.0
 
@@ -144,31 +149,93 @@ class HandStateMachine:
             avail[:] = True
         return avail
 
-    def valid_pos_mask(self, hand: int, t_now: float, is_chord_sibling: bool = False) -> np.ndarray:
+    def _active_hold_bins(self, t_now: float, margin_sec: float = 0.05) -> List[Tuple[int, int]]:
+        """返回当前仍处于按住状态（含尾判余量）的 (hand, hold_bin) 列表。"""
+        active: List[Tuple[int, int]] = []
+        for h_i in (0, 1):
+            if self.hold_pos_bin[h_i] >= 0 and t_now <= self.hold_until[h_i] + margin_sec:
+                active.append((h_i, self.hold_pos_bin[h_i]))
+        return active
+
+    def valid_pos_mask(
+        self,
+        hand: int,
+        t_now: float,
+        is_chord_sibling: bool = False,
+        note_type: str = "NORMAL",
+        allow_jack: bool = False,
+    ) -> np.ndarray:
         """返回 [21] bool 物理合法落点掩码。"""
         mask = np.ones(NUM_POS_BINS, dtype=bool)
         other = 1 - hand
 
-        # 1. 同帧多押：禁止与已放置音符重叠（至少隔开 4 个 0.2 槽位 = 0.8 宽度）
+        # 0. 硬约束：绝对禁止横向撞进任意正在按住的黄条体（wid=1.0 => 中心至少隔开 5 格=1.0；优先 6 格=1.2 留呼吸间隙）
+        active_holds = self._active_hold_bins(t_now, margin_sec=0.05)
+        hold_hard_mask = np.ones(NUM_POS_BINS, dtype=bool)
+        for h_i, hb in active_holds:
+            lo_h = max(0, hb - 5)
+            hi_h = min(NUM_POS_BINS, hb + 6)
+            hold_hard_mask[lo_h:hi_h] = False
+        mask &= hold_hard_mask
+
+        # 若空间充裕，给活跃黄条额外多留 0.2 视觉间隙（±6 格）
+        if active_holds:
+            hold_soft_mask = mask.copy()
+            for _, hb in active_holds:
+                hold_soft_mask[max(0, hb - 6) : min(NUM_POS_BINS, hb + 7)] = False
+            if hold_soft_mask.any():
+                mask = hold_soft_mask
+
+        # 1. 同帧多押：禁止与已放置音符重叠（优先隔开 >=1.2 即 ±5 格，紧凑时至少 >=1.0 即 ±4 格）
+        chord_hard_mask = np.ones(NUM_POS_BINS, dtype=bool)
         if abs(t_now - self.chord_time) <= 0.015:
             for ub in self.chord_used_bins:
                 lo = max(0, ub - 4)
                 hi = min(NUM_POS_BINS, ub + 5)
-                mask[lo:hi] = False
+                chord_hard_mask[lo:hi] = False
+            mask &= chord_hard_mask
+            chord_wide_mask = mask.copy()
+            for ub in self.chord_used_bins:
+                chord_wide_mask[max(0, ub - 5) : min(NUM_POS_BINS, ub + 6)] = False
+            if chord_wide_mask.any():
+                mask = chord_wide_mask
 
         # 2. 防反手打结交叉（另一只手刚按过或正按着 Hold）
-        other_active = (t_now < self.hold_until[other]) or ((t_now - self.last_time[other]) < 0.35)
+        other_holding = t_now <= self.hold_until[other] + 0.05
+        other_active = other_holding or ((t_now - self.last_time[other]) < 0.35)
         if other_active:
-            ob = self.pos_bin[other]
+            ob = self.hold_pos_bin[other] if (other_holding and self.hold_pos_bin[other] >= 0) else self.pos_bin[other]
+            cross_mask = mask.copy()
             if hand == 0:
-                # 左手不得越过右手中心右侧（保留安全间隔）
-                cut = max(1, ob - (2 if is_chord_sibling else 0))
-                mask[cut:] = False
+                # 另一只手在按黄条时，左手必须完整留在黄条左侧（至少留出 5 格=1.0 键宽）
+                gap = 5 if other_holding else (4 if is_chord_sibling else 0)
+                cut = max(1, ob - gap)
+                cross_mask[cut:] = False
             else:
-                cut = min(NUM_POS_BINS - 1, ob + (3 if is_chord_sibling else 1))
-                mask[:cut] = False
+                gap = 6 if other_holding else (5 if is_chord_sibling else 1)
+                cut = min(NUM_POS_BINS - 1, ob + gap)
+                cross_mask[:cut] = False
+            if cross_mask.any():
+                mask = cross_mask
 
-        # 3. 单手极限移速限制（避免 16 分高速段出现横跨全屏的单手瞬移）
+        # 3. 物理防误触超高速同位微纵连（<125ms 单手同位 Tap->Tap 或 <95ms 跨手贴脸同位 Tap->Tap）
+        if note_type == "NORMAL" and not allow_jack and not is_chord_sibling:
+            dt_same = t_now - self.last_time[hand]
+            if 0.015 < dt_same < 0.125 and self.last_note_type[hand] == "NORMAL":
+                pb = self.pos_bin[hand]
+                jack_mask = mask.copy()
+                jack_mask[max(0, pb - 2) : min(NUM_POS_BINS, pb + 3)] = False
+                if jack_mask.any():
+                    mask = jack_mask
+            dt_any = t_now - self.last_any_time
+            if 0.015 < dt_any < 0.095 and self.last_any_type == "NORMAL" and self.last_any_bin >= 0:
+                ab = self.last_any_bin
+                jack_any_mask = mask.copy()
+                jack_any_mask[max(0, ab - 2) : min(NUM_POS_BINS, ab + 3)] = False
+                if jack_any_mask.any():
+                    mask = jack_any_mask
+
+        # 4. 单手极限移速限制（避免 16 分高速段出现横跨全屏的单手瞬移）
         dt = max(t_now - self.last_time[hand], 0.02)
         if dt < 0.30:
             max_bins = max(3, int(round((dt * 18.0) / POS_STEP)))
@@ -180,17 +247,25 @@ class HandStateMachine:
             if (mask & speed_mask).any():
                 mask &= speed_mask
 
-        # 兜底：若约束过严导致全 False，放宽回仅保留不与同帧重叠
+        # 兜底：若约束过严导致全 False，优先保留「不撞活跃黄条 + 不撞同帧音符」硬底线
         if not mask.any():
+            fallback = hold_hard_mask & chord_hard_mask
+            if fallback.any():
+                return fallback
+            if chord_hard_mask.any():
+                return chord_hard_mask
             mask[:] = True
-            if abs(t_now - self.chord_time) <= 0.015:
-                for ub in self.chord_used_bins:
-                    mask[max(0, ub - 3) : min(NUM_POS_BINS, ub + 4)] = False
-            if not mask.any():
-                mask[:] = True
         return mask
 
-    def step(self, hand: int, pos_bin: int, t_now: float, end_sec: float, is_hold: bool) -> None:
+    def step(
+        self,
+        hand: int,
+        pos_bin: int,
+        t_now: float,
+        end_sec: float,
+        is_hold: bool,
+        note_type: str = "NORMAL",
+    ) -> None:
         if abs(t_now - self.chord_time) > 0.015:
             self.chord_time = t_now
             self.chord_used_bins = [pos_bin]
@@ -198,5 +273,12 @@ class HandStateMachine:
             self.chord_used_bins.append(pos_bin)
         self.pos_bin[hand] = pos_bin
         self.last_time[hand] = t_now
+        self.last_note_type[hand] = "HOLD" if is_hold else note_type
+        self.last_any_bin = pos_bin
+        self.last_any_time = t_now
+        self.last_any_type = "HOLD" if is_hold else note_type
         if is_hold:
             self.hold_until[hand] = max(self.hold_until[hand], end_sec - 0.02)
+            self.hold_pos_bin[hand] = pos_bin
+        elif t_now > self.hold_until[hand] + 0.05:
+            self.hold_pos_bin[hand] = -1

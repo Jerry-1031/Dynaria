@@ -288,15 +288,21 @@ def run_stage2_layout(
                 t_probs = torch.softmax(layout_model.type_refine_head(h_cond), dim=-1)[0].float().cpu().numpy()
                 chain_prob = float(t_probs[1])
 
-        p_mask = sm.valid_pos_mask(chosen_hand, t_sec, is_chord_sibling=(ev["chord_idx"] > 0))
-        adj_logits = p_logits.copy()
-        coords = np.arange(NUM_POS_BINS, dtype=np.float32)
-
         # V0.9 键型感知开关：当处于明确的对拍/对切/叠键/滚指键型时，释放对应惩罚避免解码器与模型对着干
         is_jumptrill = (pattern_seq is not None and cur_pid == 1)
         is_splittrill = (pattern_seq is not None and cur_pid == 2)
         is_chordjack = (pattern_seq is not None and cur_pid == 3)
         is_roll = (pattern_seq is not None and cur_pid == 4)
+
+        p_mask = sm.valid_pos_mask(
+            chosen_hand,
+            t_sec,
+            is_chord_sibling=(ev["chord_idx"] > 0),
+            note_type=ev["type"],
+            allow_jack=is_chordjack,
+        )
+        adj_logits = p_logits.copy()
+        coords = np.arange(NUM_POS_BINS, dtype=np.float32)
 
         # 1. 单手防纵连复读惩罚（叠键模式下放宽，保留意图明确的短纵连）
         recent = recent_hand_bins[chosen_hand]
@@ -387,7 +393,7 @@ def run_stage2_layout(
         probs_k /= probs_k.sum()
         chosen_bin = int(np.random.choice(top_idx, p=probs_k))
 
-        sm.step(chosen_hand, chosen_bin, t_sec, ev["end_sec"], is_hold=(ev["type"] == "HOLD"))
+        sm.step(chosen_hand, chosen_bin, t_sec, ev["end_sec"], is_hold=(ev["type"] == "HOLD"), note_type=ev["type"])
         recent_hand_bins[chosen_hand].append(chosen_bin)
         if len(recent_hand_bins[chosen_hand]) > 8:
             recent_hand_bins[chosen_hand].pop(0)

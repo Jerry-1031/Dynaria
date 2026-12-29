@@ -81,12 +81,15 @@ Copy-Item "$Root\src\*.py" "$PkgDir\src\" -Force
 Copy-Item "$Root\scripts\*.py" "$PkgDir\scripts\" -Force
 "" | Set-Content -Path "$PkgDir\scripts\__init__.py" -Encoding UTF8
 
-# 复制 Dynaria V1.1.5 全部核心模型权重
+# 复制 Dynaria 全部核心模型权重（含可选虚拟打击音效听审模型）
 $weights = @("v11_unified_best.pt", "v11_unified_giga1415.pt", "v11_layout_best.pt", "reb_diff_estimator.pt")
 foreach ($w in $weights) {
     $wp = Join-Path "$Root\models" $w
     if (-not (Test-Path $wp)) { throw "缺少核心权重文件: $wp" }
     Copy-Item $wp (Join-Path "$PkgDir\models" $w) -Force
+}
+if (Test-Path "$Root\models\v11_hitsound_critic.pt") {
+    Copy-Item "$Root\models\v11_hitsound_critic.pt" "$PkgDir\models\v11_hitsound_critic.pt" -Force
 }
 
 if (Test-Path "$Root\tools\DynaChartView.exe") {

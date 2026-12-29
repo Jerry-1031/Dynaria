@@ -100,15 +100,25 @@ def validate_xml_file(xml_path: Path) -> Dict:
     if total_holds != total_subs:
         errors.append(f"global_hold_sub_mismatch:{total_holds}!={total_subs}")
 
-    # 几何手感质检（以正面为主，同时统计三面总重叠）
+    # 几何手感质检（以正面为主，同时统计三面总重叠、黄条体碰撞与超高速同位微纵连）
     same_time_pairs = same_time_overlaps = 0
     bullet_pairs = bullet_overlaps = 0
     sandwiches = 0
+    hold_body_overlaps = 0
+    ultra_fast_jacks = 0
     exact_repeats = total_trans = 0
 
     for face, evs in face_events.items():
         evs.sort(key=lambda e: (e["sec"], e["pos"]))
         n = len(evs)
+        holds_f = [e for e in evs if e["type"] == "HOLD" and e.get("end_sec", e["sec"]) > e["sec"] + 0.01]
+        for h in holds_f:
+            for o in evs:
+                if o["id"] == h["id"]:
+                    continue
+                if h["sec"] - 0.015 <= o["sec"] <= h["end_sec"] + 0.040:
+                    if _interval_overlap(h["pos"], h["wid"], o["pos"], o["wid"]):
+                        hold_body_overlaps += 1
         for i in range(n):
             a = evs[i]
             # 1. 同刻重叠检查（<=10ms）
@@ -122,13 +132,21 @@ def validate_xml_file(xml_path: Path) -> Dict:
             # 2. 500ms 内同类 Tap→Tap / Hold→Hold 子弹重叠检查（Chain→Chain 合法不罚）
             if a["type"] in ("NORMAL", "HOLD"):
                 k = i + 1
+                counted_bullet = False
                 while k < n and (evs[k]["sec"] - a["sec"]) <= 0.500:
                     b = evs[k]
-                    if (b["sec"] - a["sec"]) > 0.015 and b["type"] == a["type"]:
-                        bullet_pairs += 1
-                        if _interval_overlap(a["pos"], a["wid"], b["pos"], b["wid"]):
-                            bullet_overlaps += 1
-                        break  # 仅检查最近一颗同类键
+                    dt_ab = b["sec"] - a["sec"]
+                    if dt_ab > 0.015 and b["type"] == a["type"]:
+                        if not counted_bullet:
+                            bullet_pairs += 1
+                            if _interval_overlap(a["pos"], a["wid"], b["pos"], b["wid"]):
+                                bullet_overlaps += 1
+                            counted_bullet = True
+                        if a["type"] == "NORMAL" and dt_ab < 0.100 and abs(a["pos"] - b["pos"]) < 0.35:
+                            ultra_fast_jacks += 1
+                            break
+                        if counted_bullet and dt_ab >= 0.100:
+                            break
                     k += 1
             # 3. 相邻同位重复与「蓝包红三明治 (CHAIN -> NORMAL -> CHAIN)」
             if i + 1 < n and (evs[i + 1]["sec"] - a["sec"]) > 0.015:
@@ -172,6 +190,8 @@ def validate_xml_file(xml_path: Path) -> Dict:
         "max_concurrent_fingers": max_fingers,
         "over_two_finger_moments": over_two_moments,
         "same_time_overlap_pct": round(same_time_overlaps / max(same_time_pairs, 1) * 100.0, 2),
+        "hold_body_overlaps": hold_body_overlaps,
+        "ultra_fast_jacks": ultra_fast_jacks,
         "bullet_500ms_overlap_pct": round(bullet_overlaps / max(bullet_pairs, 1) * 100.0, 2),
         "exact_pos_repeat_pct": round(exact_repeats / max(total_trans, 1) * 100.0, 2),
         "chain_tap_chain_sandwiches": sandwiches,
@@ -198,7 +218,7 @@ def main() -> int:
         status = "PASS" if res["ok"] else "FAIL"
         print(
             f"[{status}] {p.name} | 音符={m.get('total_notes',0)} | 最大并发指={m.get('max_concurrent_fingers',0)}(超双指{m.get('over_two_finger_moments',0)}次) | "
-            f"同刻重叠={m.get('same_time_overlap_pct',0):.1f}% | 500ms同类重叠={m.get('bullet_500ms_overlap_pct',0):.1f}% | "
+            f"同刻重叠={m.get('same_time_overlap_pct',0):.1f}% | 黄条体碰撞={m.get('hold_body_overlaps',0)} | 微纵连(<100ms)={m.get('ultra_fast_jacks',0)} | "
             f"同位重复={m.get('exact_pos_repeat_pct',0):.1f}% | 蓝包红三明治={m.get('chain_tap_chain_sandwiches',0)}"
         )
         if res["errors"]:

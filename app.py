@@ -58,6 +58,7 @@ from scripts.render_compare import clip_xml_bytes
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.front_features import align_mert_to_grid, compute_macro_features
 from src.hf_weights import ensure_dynaria_weight
+from src.hitsound_critic import HitsoundCritic, apply_hitsound_critic_to_skeleton
 from src.midi_side import (
     apply_midi_skeleton_refinement,
     build_midi_grid_context,
@@ -73,6 +74,7 @@ from src.onset_refine import (
     diversify_phrase_chords,
     enforce_two_finger_solvability,
     enhance_chain_mechanics_and_climax_relief,
+    estimate_accurate_bpm,
     estimate_calibrated_nps,
     guard_hold_tail_clearance,
     refine_v05_skeleton,
@@ -93,6 +95,7 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 UNI_BASE_CKPT = ROOT_DIR / "models" / "v11_unified_best.pt"
 UNI_GIGA_CKPT = ROOT_DIR / "models" / "v11_unified_giga1415.pt"
 LAYOUT_CKPT = ROOT_DIR / "models" / "v11_layout_best.pt"
+CRITIC_CKPT = ROOT_DIR / "models" / "v11_hitsound_critic.pt"
 REB_EST_CKPT = ROOT_DIR / "models" / "reb_diff_estimator.pt"
 RENDERER_EXE = TOOLS_DIR / "DynaChartView.exe"
 
@@ -103,11 +106,14 @@ TIME_SIG_BEATS = {
     "5/4（五拍）": 5.0,
 }
 
-# 全局常驻核心模型（合计 ~127MB，CPU 与 4GB+ N卡均可流畅常驻）
+# 全局常驻核心模型（合计 ~135MB，CPU 与 4GB+ N卡均可流畅常驻）
 _DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 _UNI_BASE: Optional[UnifiedOnsetV11] = None
 _UNI_GIGA: Optional[UnifiedOnsetV11] = None
 _LAYOUT_MODEL: Optional[FrontLayoutTransformer] = None
+_CRITIC_MODEL: Optional[HitsoundCritic] = None
+_CRITIC_DEL_TH: float = 0.80
+_CRITIC_SNAP_TH: float = 0.72
 _STYLE_MAP: Dict[str, int] = {"DEFAULT": 0}
 _BASE_BEST_TH: float = 0.50
 _GIGA_BEST_TH: float = 0.46
@@ -117,7 +123,7 @@ _SIDE_AWARE_LAYOUT: bool = False
 
 
 def init_core_models() -> None:
-    global _UNI_BASE, _UNI_GIGA, _LAYOUT_MODEL, _STYLE_MAP
+    global _UNI_BASE, _UNI_GIGA, _LAYOUT_MODEL, _CRITIC_MODEL, _CRITIC_DEL_TH, _CRITIC_SNAP_TH, _STYLE_MAP
     global _BASE_BEST_TH, _GIGA_BEST_TH, _GRID_DIV, _GRAMMAR_ENABLED, _SIDE_AWARE_LAYOUT
     if _UNI_BASE is not None or _UNI_GIGA is not None:
         return
@@ -126,6 +132,7 @@ def init_core_models() -> None:
     base_p = ensure_dynaria_weight("v11_unified_best.pt", models_dir, required=False)
     giga_p = ensure_dynaria_weight("v11_unified_giga1415.pt", models_dir, required=False)
     lay_p = ensure_dynaria_weight("v11_layout_best.pt", models_dir, required=True)
+    critic_p = ensure_dynaria_weight("v11_hitsound_critic.pt", models_dir, required=False)
     ensure_dynaria_weight("reb_diff_estimator.pt", models_dir, required=False)
 
     if base_p.exists():
@@ -155,6 +162,13 @@ def init_core_models() -> None:
     _SIDE_AWARE_LAYOUT = bool(lay_ck.get("side_aware", False))
     _LAYOUT_MODEL = FrontLayoutTransformer(**lay_ck["model_cfg"]).to(_DEVICE).eval()
     _LAYOUT_MODEL.load_state_dict(lay_ck["model_state"])
+
+    if critic_p.exists():
+        c_ck = torch.load(critic_p, map_location="cpu", weights_only=False)
+        _CRITIC_DEL_TH = float(c_ck.get("default_delete_th", 0.80))
+        _CRITIC_SNAP_TH = float(c_ck.get("default_snap_th", 0.72))
+        _CRITIC_MODEL = HitsoundCritic(**c_ck["model_cfg"]).to(_DEVICE).eval()
+        _CRITIC_MODEL.load_state_dict(c_ck["model_state"])
 
 
 def _safe_stem(name: str) -> str:
@@ -255,10 +269,8 @@ def on_file_uploaded(file_path: Optional[str], time_sig_label: str):
     bpm_val = zip_bpm
     src_hint = "已从压缩包谱面读取原始BPM"
     if not bpm_val or bpm_val <= 0:
-        y_tmp, sr_tmp = librosa.load(str(audio_path), sr=22050, mono=True, duration=min(dur, 90.0))
-        tempo, _ = librosa.beat.beat_track(y=y_tmp, sr=sr_tmp)
-        bpm_val = round(float(np.atleast_1d(tempo)[0]), 1)
-        src_hint = "自动估算BPM（如为半速/倍速可点下方×2或×0.5调整）"
+        bpm_val = round(estimate_accurate_bpm(str(audio_path)), 2)
+        src_hint = "高精度自动估算BPM（已过滤常见4/3倍与1.5倍谐波误差，若需半速/倍速可点下方×2或×0.5）"
 
     beats_per_bar = TIME_SIG_BEATS.get(time_sig_label, 4.0)
     total_bars = int(np.ceil(dur / (60.0 / (bpm_val / beats_per_bar))))
@@ -410,6 +422,7 @@ def generate_chart_action(
     end_bar: float,
     enable_midi: bool = True,
     enable_chain_relief: bool = True,
+    enable_critic: bool = True,
     side_mode: str = "三面统一模型（V1.1.5 推荐）",
     left_region: str = "MIXER",
     right_region: str = "PAD",
@@ -700,7 +713,38 @@ def generate_chart_action(
     )
     buildup_bars = detect_buildup_bars(stem_feats_raw, grid_div=_GRID_DIV)
     skeleton, _ = diversify_phrase_chords(skeleton, equiv_bpm, feat_off_sec, buildup_bars=buildup_bars)
-    skeleton, _ = enforce_two_finger_solvability(skeleton, equiv_bpm, feat_off_sec, max_fingers=effective_max_fingers)
+    critic_txt = ""
+    if enable_critic and _CRITIC_MODEL is not None:
+        _prog(0.86, desc="虚拟打击音效听审：正在双证自检去鬼键、错格吸附与显眼补漏…")
+        skeleton, cr_stats = apply_hitsound_critic_to_skeleton(
+            skeleton,
+            _CRITIC_MODEL,
+            stem_feats_raw,
+            front_type_use,
+            bpm=equiv_bpm,
+            offset_sec=feat_off_sec,
+            difficulty=float(difficulty),
+            grid_div=_GRID_DIV,
+            device=_DEVICE,
+            delete_th=max(_CRITIC_DEL_TH, 0.84),
+            snap_th=max(_CRITIC_SNAP_TH, 0.78),
+            miss_th=0.86,
+            stage1_th=th_f,
+            midi_protected_steps=(midi_protected_steps if midi_protected_steps else None),
+            start_bar_filter=s_filter,
+            end_bar_filter=e_filter,
+        )
+        critic_txt = (
+            f"｜听审去鬼`{int(cr_stats['deleted_ghosts'])}`·吸附`{int(cr_stats['snapped_left']+cr_stats['snapped_right'])}`·"
+            f"补漏`{int(cr_stats['rescued_misses'])}`（对齐度`{cr_stats['mean_keep_prob']*100:.1f}%`）"
+        )
+    skeleton, _ = enforce_two_finger_solvability(
+        skeleton,
+        equiv_bpm,
+        feat_off_sec,
+        max_fingers=effective_max_fingers,
+        max_front_fingers_during_hold=(2 if float(difficulty) < 14.0 else 3),
+    )
 
     # 7. 左右双侧解码 + MIXER 防放置动态滑轨
     _prog(0.88, desc="正在解码左右侧板并生成防放置动态滑轨…")
@@ -777,10 +821,10 @@ def generate_chart_action(
             ch_stats_txt = f"｜尾杀蓝起红滑`{ch_stats['climax_runs_converted']}`段（转红`{ch_stats['climax_taps_to_chains']}`颗）"
 
     front_events, _ = cleanup_chain_sandwiches(front_events, equiv_bpm, min_chain_run=3)
-    front_events, _ = guard_hold_tail_clearance(front_events)
     front_events, hs_stats = apply_front_side_handshake(
         front_events, left_events, right_events, front_type_probs=preds["front_type"], grid_div=_GRID_DIV
     )
+    front_events, _ = guard_hold_tail_clearance(front_events)
 
     # 9. 导出 XML 与可试玩 ZIP
     tag = f"bar{int(start_bar)}_{int(end_bar)}" if range_only else "full"
@@ -850,7 +894,7 @@ def generate_chart_action(
         f"- **节拍与相位**：`{bpm:g} BPM`（{time_sig_label.split('（')[0]}）｜XML Offset`{xml_off_sec*1000:+.1f}ms`｜特征锁峰`{feat_off_sec*1000:+.1f}ms`\n"
         f"- **三面音符统计**：正面**`{len(front_events)}`**（蓝`{n_tap}`/红`{n_chain}`/黄`{n_hold}`）｜"
         f"左（{l_reg_str}）**`{len(left_events)}`**｜右（{r_reg_str}）**`{len(right_events)}`**｜总XML节点`{total_assets}`{mix_stats_txt}{ch_stats_txt}\n"
-        f"- **MIDI与避让**：{midi_note}{trip_txt}｜后处理正侧微调仅`{hs_stats['front_nudged_away']}`处{reb_line}\n"
+        f"- **MIDI与避让**：{midi_note}{trip_txt}{critic_txt}｜后处理正侧微调仅`{hs_stats['front_nudged_away']}`处{reb_line}\n"
         f"- **预览区间**：第`{p_start:g}~{min(p_end, p_start+16):g}`小节"
     )
     return preview_png, str(out_xml), str(out_zip), summary
@@ -938,6 +982,7 @@ def build_ui() -> gr.Blocks:
                     with gr.Row():
                         midi_chk = gr.Checkbox(label="启用MIDI旋律引导与1.5x三连音通道（推荐）", value=True)
                         chain_relief_chk = gr.Checkbox(label="启用高密尾杀「蓝起红滑」减负", value=True)
+                        critic_chk = gr.Checkbox(label="启用虚拟打击音效听审（去鬼键/消错格重影）", value=True)
 
                     with gr.Accordion("进阶微调（阈值 / 双押 / 走位 / 四轨推子）", open=False):
                         with gr.Row():
@@ -986,7 +1031,7 @@ def build_ui() -> gr.Blocks:
             file_in, bpm_in, time_sig_in, offset_in, diff_in, style_in,
             th_in, chord_in, temp_in, max_fingers_in, max_chord_in,
             g_drums, g_bass, g_vocals, g_other,
-            start_bar_in, end_bar_in, midi_chk, chain_relief_chk,
+            start_bar_in, end_bar_in, midi_chk, chain_relief_chk, critic_chk,
             side_mode_in, left_reg_in, right_reg_in, side_dens_in,
         ]
         btn_gen_full.click(

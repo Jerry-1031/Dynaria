@@ -35,6 +35,7 @@ from scripts.preprocess import STEMS, extract_4stems_v11_from_paths, separate_st
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.front_features import align_mert_to_grid, compute_macro_features
 from src.hf_weights import ensure_dynaria_weight
+from src.hitsound_critic import HitsoundCritic, apply_hitsound_critic_to_skeleton
 from src.midi_side import (
     apply_midi_skeleton_refinement,
     build_midi_grid_context,
@@ -53,6 +54,7 @@ from src.onset_refine import (
     diversify_phrase_chords,
     enforce_two_finger_solvability,
     enhance_chain_mechanics_and_climax_relief,
+    estimate_accurate_bpm,
     estimate_calibrated_nps,
     guard_hold_tail_clearance,
     refine_v05_skeleton,
@@ -364,6 +366,8 @@ def main() -> None:
     parser.add_argument("--end-bar", type=float, default=None)
     parser.add_argument("--unified-ckpt", type=Path, default=None, help="阶段一权重（默认>=13.5自动路由GIGA14-15专精版，否则用通用V1.1）")
     parser.add_argument("--layout-ckpt", type=Path, default=ROOT_DIR / "models" / "v11_layout_best.pt")
+    parser.add_argument("--critic-ckpt", type=Path, default=ROOT_DIR / "models" / "v11_hitsound_critic.pt", help="虚拟打击音效听审模型权重")
+    parser.add_argument("--disable-critic", action="store_true", help="关闭虚拟打击音效听审后处理")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -389,6 +393,18 @@ def main() -> None:
     uni_model.load_state_dict(uni_ckpt["model_state"])
     lay_model = FrontLayoutTransformer(**lay_ckpt["model_cfg"]).to(device)
     lay_model.load_state_dict(lay_ckpt["model_state"])
+
+    critic_model = None
+    critic_del_th, critic_snap_th = 0.80, 0.72
+    if not args.disable_critic:
+        c_path = args.critic_ckpt if args.critic_ckpt.exists() else ensure_dynaria_weight("v11_hitsound_critic.pt", models_dir, required=False)
+        if c_path.exists():
+            c_ck = torch.load(c_path, map_location="cpu", weights_only=False)
+            critic_model = HitsoundCritic(**c_ck["model_cfg"]).to(device).eval()
+            critic_model.load_state_dict(c_ck["model_state"])
+            critic_del_th = float(c_ck.get("default_delete_th", 0.80))
+            critic_snap_th = float(c_ck.get("default_snap_th", 0.72))
+            print(f"[虚拟打击音效听审] 已加载 {c_path.name} (去鬼阈值={critic_del_th:.2f} | 吸附阈值={critic_snap_th:.2f})")
 
     style_map = uni_ckpt.get("style_map", {"DEFAULT": 0})
     pattern_map = lay_ckpt.get("pattern_map", {"DEFAULT": 0})
@@ -423,10 +439,8 @@ def main() -> None:
         duration = float(librosa.get_duration(path=str(audio_path)))
         bpm = args.bpm
         if bpm <= 0:
-            y_tmp, sr_tmp = librosa.load(str(audio_path), sr=22050, mono=True)
-            tempo, _ = librosa.beat.beat_track(y=y_tmp, sr=sr_tmp)
-            bpm = float(np.atleast_1d(tempo)[0])
-            print(f"[自动检测] BPM = {bpm:.2f}")
+            bpm = estimate_accurate_bpm(str(audio_path))
+            print(f"[高精度自动检测] BPM = {bpm:.2f}")
 
         stem_dir = sep_dir / song_id
         if all((stem_dir / f"{s}.wav").exists() for s in STEMS):
@@ -697,7 +711,37 @@ def main() -> None:
     )
     buildup_bars = detect_buildup_bars(stem_feats_raw, grid_div=grid_div)
     skeleton, _ = diversify_phrase_chords(skeleton, bpm, feat_offset_sec, buildup_bars=buildup_bars)
-    skeleton, _ = enforce_two_finger_solvability(skeleton, bpm, feat_offset_sec, max_fingers=effective_max_fingers)
+    if critic_model is not None:
+        skeleton, cr_stats = apply_hitsound_critic_to_skeleton(
+            skeleton,
+            critic_model,
+            stem_feats_raw,
+            front_type_use,
+            bpm=bpm,
+            offset_sec=feat_offset_sec,
+            difficulty=args.difficulty,
+            grid_div=grid_div,
+            device=device,
+            delete_th=max(critic_del_th, 0.84),
+            snap_th=max(critic_snap_th, 0.78),
+            miss_th=0.86,
+            stage1_th=th_f,
+            midi_protected_steps=(midi_protected_steps if midi_protected_steps else None),
+            start_bar_filter=args.start_bar,
+            end_bar_filter=args.end_bar,
+        )
+        print(
+            f"[虚拟打击音效听审] 审校={int(cr_stats['evaluated_beats'])}拍 | 剪除鬼键={int(cr_stats['deleted_ghosts'])} | "
+            f"错格吸附(左-1/右+1)={int(cr_stats['snapped_left'])}/{int(cr_stats['snapped_right'])} | "
+            f"双证补漏={int(cr_stats['rescued_misses'])} | 平均对齐度={cr_stats['mean_keep_prob']*100:.1f}%"
+        )
+    skeleton, _ = enforce_two_finger_solvability(
+        skeleton,
+        bpm,
+        feat_offset_sec,
+        max_fingers=effective_max_fingers,
+        max_front_fingers_during_hold=(2 if args.difficulty < 14.0 else 3),
+    )
 
     # 2. 自适应校准左右侧板阈值（避免端到端 th=0.30 过度召回导致侧面塞爆）
     #    目标总侧板密度: PAD/PAD 约 0.5~1.6 NPS（按定数平滑递增），含 MIXER 约 1.0~2.6 NPS
@@ -797,11 +841,13 @@ def main() -> None:
             f"反放置展开={ch_stats['front_afk_chains_expanded']}"
         )
     front_events, _ = cleanup_chain_sandwiches(front_events, bpm, min_chain_run=3)
-    front_events, _ = guard_hold_tail_clearance(front_events)
     front_events, hs_stats = apply_front_side_handshake(
         front_events, left_events, right_events,
         front_type_probs=preds["front_type"], grid_div=grid_div,
     )
+    front_events, hold_guard_stats = guard_hold_tail_clearance(front_events)
+    if hold_guard_stats.get("hold_body_overlaps_fixed", 0) > 0:
+        print(f"[黄条体防碰撞终审] 自动修正黄条体碰撞={hold_guard_stats['hold_body_overlaps_fixed']}处")
 
     total_assets = write_cmap_xml(
         out_path=args.output,
