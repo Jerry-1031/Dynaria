@@ -540,6 +540,25 @@ def refine_v05_skeleton(
                     stats["dropped_dup_triplet"] += 1
         kept_map = snapped_map
 
+        # 2.5 同 1/4 拍「真三连音(1/12) vs 偶发直拍(1/8, 1/16)」互斥清场：
+        # 若某一 1/4 拍内同时存在三连音双子拍（+1/12 与 +2/12），严禁在中间夹杂 +1/16 / +1/8 / +3/16
+        # （否则会形成 1/24 = 47ms 贴脸塞爆并打断三连音红滑链）
+        by_q: Dict[int, List[float]] = {}
+        for b in kept_map.keys():
+            by_q.setdefault(int(np.floor(b * 4.0 + 1e-5)), []).append(b)
+        for q_idx, q_bs in by_q.items():
+            q_start = q_idx * 0.25
+            has_t1 = any(abs((b - q_start) - (1.0 / 12.0)) <= 0.008 for b in q_bs)
+            has_t2 = any(abs((b - q_start) - (2.0 / 12.0)) <= 0.008 for b in q_bs)
+            if has_t1 and has_t2:
+                for b in q_bs:
+                    off_q = b - q_start
+                    # 仅保留拍头 (0) 与三连音双子拍 (1/12, 2/12)，清掉夹在中间的 1/16 / 1/8 / 3/16 插队点
+                    if any(abs(off_q - bad) <= 0.008 for bad in (0.0625, 0.125, 0.1875)):
+                        if not any(e["type_id"] == 2 for e in kept_map[b]):
+                            del kept_map[b]
+                            stats["dropped_dup_triplet"] += 1
+
     # ------------------------------------------------------------------
     # 3. 连续 Chain 扫键补间（修补 1/16 连滑漏拍与 1/32 高速滑键缺口）
     # ------------------------------------------------------------------
@@ -1424,6 +1443,7 @@ def enhance_chain_mechanics_and_climax_relief(
     stem_feats_raw: Optional[np.ndarray] = None,
     grid_div: int = 48,
     difficulty: float = 14.5,
+    side_busy_bars: Optional[List[float]] = None,
 ) -> Tuple[List[Dict], Dict[str, int]]:
     """释放 Dynamix 正面红键 CHAIN「无需点击、按住顺滑即触发」核心机制 + 高密尾杀 Tap 减负。
 
@@ -1478,11 +1498,20 @@ def enhance_chain_mechanics_and_climax_relief(
         o_cent = (o_mel * mel_bins[None, :]).sum(axis=1) / (o_mel.sum(axis=1) + 1e-6)
 
     # ------------------------------------------------------------------
-    # 1. 高密/尾杀段「蓝起红滑（Tap -> Chain）」减负
+    # 1. 高密/尾杀段 + 侧板占手单手过载段「蓝起红滑（Tap -> Chain）」减负
     # ------------------------------------------------------------------
+    side_ts = np.sort(np.asarray(side_busy_bars, dtype=np.float64)) if side_busy_bars else np.zeros((0,), dtype=np.float64)
+
+    def _side_busy_count(t0_b: float, t1_b: float) -> int:
+        if len(side_ts) == 0:
+            return 0
+        lo_i = int(np.searchsorted(side_ts, t0_b - 0.12))
+        hi_i = int(np.searchsorted(side_ts, t1_b + 0.12))
+        return max(0, hi_i - lo_i)
+
     if difficulty >= 13.0:
-        # 收集高密区内的连续高速单蓝流（每个拍点严格仅 1 颗 NORMAL，间隔 <= 0.075 小节，len >= 4）
-        fast_dt = 0.078
+        # 收集高密区或侧板占手单手区的连续高速单蓝流（含 1/16 与 1/12 三连音，间隔 <= 0.090 小节，len >= 4）
+        fast_dt = 0.090
         candidates: List[Tuple[float, int, int]] = []  # (priority_score, g_start, g_end_excl)
         gi = 0
         num_g = len(groups)
@@ -1498,21 +1527,23 @@ def enhance_chain_mechanics_and_climax_relief(
                     break
                 gj += 1
             run_len = gj - gi
-            # 支持两类高密尾杀流转红滑：
-            # 1) 独立高速单蓝流 len >= 4（保留前 1~3 蓝起手楼梯 + 后接 3~5 红顺滑）；
-            # 2) 尾杀段内被双押夹住的 3 连高速单蓝（len == 3 且紧贴前一颗双押蓝键 <= fast_dt），
-            #    直接借前一颗双押的同侧手指不抬手顺滑带出 3 颗红扫，完美打通高密双押+单键尾杀！
+            # 支持三类减负流转红滑：
+            # 1) 独立高速单蓝流 len >= 4（高潮高密区）；
+            # 2) 尾杀段内被双押夹住的 3 连高速单蓝（len == 3 且紧贴前一颗双押蓝键 <= 0.078）；
+            # 3) 侧板 MIXER 正占住一只手时，正面出现 >=5 颗单手连续快打（如 Intro 左手拉 MIXER、右手 1/12 硬敲），
+            #    自动转成优雅蓝起红滑，彻底消除 Intro/前奏单手 Tap 塞爆！
             has_chord_anchor = (
                 run_len == 3
                 and gi > 0
-                and (g_times[gi] - g_times[gi - 1]) <= fast_dt
+                and (g_times[gi] - g_times[gi - 1]) <= 0.078
                 and any(evs[k]["type"] == "NORMAL" for k in groups[gi - 1])
             )
             if run_len >= 4 or has_chord_anchor:
                 mid_g = (gi + gj) // 2
                 prog = float(g_times[mid_g] / max(max_bar, 1.0))
                 tap_nps = float(local_tap_nps[gi:gj].mean())
-                is_climax_dense = (prog >= 0.62 and tap_nps >= 8.0) or (tap_nps >= 10.2)
+                side_overload = (run_len >= 5) and (_side_busy_count(float(g_times[gi]), float(g_times[gj - 1])) >= 3)
+                is_climax_dense = (prog >= 0.62 and tap_nps >= 8.0) or (tap_nps >= 10.2) or side_overload
                 if has_chord_anchor:
                     is_climax_dense = (prog >= 0.65 and tap_nps >= 8.8)
                 if is_climax_dense:
@@ -1521,7 +1552,7 @@ def enhance_chain_mechanics_and_climax_relief(
                         for k in groups[k_g] if evs[k]["type"] == "CHAIN"
                     )
                     if near_reds < 10:
-                        score = tap_nps + (2.5 if prog >= 0.68 else 0.0) + min(run_len, 10) * 0.25
+                        score = tap_nps + (2.5 if prog >= 0.68 else 0.0) + (3.2 if side_overload else 0.0) + min(run_len, 10) * 0.25
                         candidates.append((score, gi, gj))
             gi = gj
 
@@ -1547,13 +1578,21 @@ def enhance_chain_mechanics_and_climax_relief(
                 prefix_blues = 0
                 n_red = 3
             else:
-                if run_len >= 7:
+                is_side_ov = (run_len >= 5) and (_side_busy_count(float(g_times[g0]), float(g_times[g1 - 1])) >= 3)
+                if is_side_ov:
+                    # 侧板 MIXER 占手单手过载（如 Intro 左手拉 MIXER、右手连续 1/12 快打）：
+                    # 仅保留第 1 颗蓝键锚点，其余顺滑转为红链（最多 10 颗），彻底根治单手右侧 Tap 塞爆！
+                    prefix_blues = 1
+                    n_red = min(10, run_len - prefix_blues)
+                elif run_len >= 7:
                     prefix_blues = 3
+                    n_red = min(5, run_len - prefix_blues)
                 elif run_len == 6:
                     prefix_blues = 2
+                    n_red = min(5, run_len - prefix_blues)
                 else:
                     prefix_blues = 1
-                n_red = min(5, run_len - prefix_blues)
+                    n_red = min(5, run_len - prefix_blues)
                 if n_red < 3:
                     continue
                 anchor_g = g0 + prefix_blues - 1

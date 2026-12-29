@@ -831,9 +831,14 @@ def main() -> None:
         pattern_seq=pattern_seq,
         side_cond=side_cond,
     )
-    # 释放正面 CHAIN「无需点击、按住即触发」特性 + 高密尾杀 Tap->蓝起红滑减负
+    # 释放正面 CHAIN「无需点击、按住即触发」特性 + 高密尾杀/单手占手期 Tap->蓝起红滑减负
+    side_mix_bars = (
+        ([float(e["time"]) for e in left_events] if args.left_region == "MIXER" else [])
+        + ([float(e["time"]) for e in right_events] if args.right_region == "MIXER" else [])
+    )
     front_events, ch_stats = enhance_chain_mechanics_and_climax_relief(
-        front_events, bpm=bpm, stem_feats_raw=stem_feats_raw, grid_div=grid_div, difficulty=args.difficulty,
+        front_events, bpm=bpm, stem_feats_raw=stem_feats_raw, grid_div=grid_div,
+        difficulty=args.difficulty, side_busy_bars=side_mix_bars,
     )
     if ch_stats["climax_runs_converted"] > 0 or ch_stats["front_afk_chains_expanded"] > 0:
         print(

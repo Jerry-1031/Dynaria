@@ -459,15 +459,33 @@ def apply_hitsound_critic_to_skeleton(
         new_groups.setdefault(st, []).extend(evs)
 
     # 4. 决策 C：双证显眼漏音补回（HitsoundCritic 听出空白帧强烈漏敲 + 阶段一已有次高局部峰）
+    # 严格防插队护栏：
+    # - 禁止在 ±2 格（1/24 小节）内已有音符的位置补回（彻底杜绝 1/16 插进 1/12 三连音里造成 47ms 塞爆与打断红滑链）
+    # - 禁止在同一 1/4 拍（12 格）内混插 1/16 与 1/12 异拍
+    # - 禁止在活跃连续红滑键链（CHAIN）内部插塞蓝键
     if miss_th < 0.99 and front_type_probs is not None:
         final_occ = set(new_groups.keys())
+        chain_steps = {k for k, evs in new_groups.items() if any(e["type_id"] == 1 for e in evs)}
         s1_floor = max(0.22, float(stage1_th) * 0.65)
         for st in range(2, t_len - 2):
             if skip_miss_mask is not None and st < len(skip_miss_mask) and bool(skip_miss_mask[st]):
                 continue
-            if st in final_occ or (st - 1) in final_occ or (st + 1) in final_occ:
+            if any((st + d) in final_occ for d in (-2, -1, 0, 1, 2)):
                 continue
             if not _is_legal_musical_step(st, grid_div):
+                continue
+            # 同拍（12格）防 1/16 与 1/12 冲突插队
+            if grid_div == 48:
+                q_base = (st // 12) * 12
+                m12 = st % 12
+                q_has_trip = ((q_base + 4) in final_occ) or ((q_base + 8) in final_occ)
+                q_has_16th = ((q_base + 3) in final_occ) or ((q_base + 9) in final_occ)
+                if (m12 in (3, 6, 9)) and q_has_trip:
+                    continue
+                if (m12 in (4, 8)) and q_has_16th:
+                    continue
+            # 禁止在前后 <=4 格的红滑键链中间插蓝键
+            if any((st + d) in chain_steps for d in (-4, -3, 3, 4)):
                 continue
             mp_val = float(m_probs[st])
             if mp_val < miss_th or mp_val < max(float(m_probs[st - 1]), float(m_probs[st + 1])) - 1e-5:

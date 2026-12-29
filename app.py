@@ -815,8 +815,13 @@ def generate_chart_action(
     )
     ch_stats_txt = ""
     if enable_chain_relief:
+        side_mix_bars = (
+            ([float(e["time"]) for e in left_events] if l_reg_str == "MIXER" else [])
+            + ([float(e["time"]) for e in right_events] if r_reg_str == "MIXER" else [])
+        )
         front_events, ch_stats = enhance_chain_mechanics_and_climax_relief(
-            front_events, bpm=equiv_bpm, stem_feats_raw=stem_feats_raw, grid_div=_GRID_DIV, difficulty=float(difficulty)
+            front_events, bpm=equiv_bpm, stem_feats_raw=stem_feats_raw, grid_div=_GRID_DIV,
+            difficulty=float(difficulty), side_busy_bars=side_mix_bars,
         )
         if ch_stats["climax_runs_converted"] > 0:
             ch_stats_txt = f"｜尾杀蓝起红滑`{ch_stats['climax_runs_converted']}`段（转红`{ch_stats['climax_taps_to_chains']}`颗）"
