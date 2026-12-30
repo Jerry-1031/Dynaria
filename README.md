@@ -123,7 +123,8 @@ Dynaria/
 │   └── validate_xml.py          # 生成谱面并发指力/黄条碰撞/超高速蓝/三明治质检脚本
 ├── configs/                     # 规则配置、排除清单与脱敏 DPO 示例模板
 ├── docs/
-│   └── METHODOLOGY.md           # 面向全音游社区的架构设计与训练方法论白皮书
+│   ├── METHODOLOGY.md           # 面向全音游社区的架构设计与训练方法论白皮书
+│   └── DYNODE_INTEGRATION.md    # DyNode 工具化原生兼容接口规范（1-based/ms/中心坐标/JSON）
 ├── CREDITS.md                   # 协助者与社区致谢
 ├── requirements.txt
 └── LICENSE
@@ -180,7 +181,7 @@ python scripts/train_v11_layout.py
 
 ## 后续路线图与生态接入
 
-- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 DyNode 制谱编辑器的工具化与工作流集成工作将由 [Jerry1031](https://github.com/Jerry-1031) 负责推进，预计在原 [Dynode](https://github.com/NordLandeW/DyNode) 的分支 [Jerry-1031/DyNode](https://github.com/Jerry-1031/DyNode) 上继续开发。
+- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 DyNode 制谱编辑器的工具化与工作流集成工作将由 [Jerry1031](https://github.com/Jerry-1031) 负责推进，预计在原 [Dynode](https://github.com/NordLandeW/DyNode) 的分支 [Jerry-1031/DyNode](https://github.com/Jerry-1031/DyNode) 上继续开发（`v1.2.0` 已内置 `--dynode-compat` / `--offset-ms` / `--output-json` 原生适配接口，详见 [docs/DYNODE_INTEGRATION.md](docs/DYNODE_INTEGRATION.md)）。
 - **架构演进**：探索非均匀变速网格、低中难度蒸馏、端到端连续滑轨轨迹头及面向更多音游社区的通用适配层。
 
 ## 人工反馈与精修投稿（Human Feedback）

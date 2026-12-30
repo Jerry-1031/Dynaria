@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import tempfile
@@ -337,14 +338,101 @@ def decode_v11_front_skeleton(
     return skeleton
 
 
+def write_dynode_json(
+    out_path: Path,
+    title: str,
+    bpm: float,
+    offset_sec: float,
+    left_region: str,
+    right_region: str,
+    difficulty: float,
+    face_events: Dict[str, List[Dict]],
+    bar_index_base: int = 1,
+    start_bar_0: Optional[float] = None,
+    end_bar_0: Optional[float] = None,
+) -> int:
+    """导出 DyNode 原生数据结构 JSON（1-based/0-based 小节、毫秒偏移、中心点坐标、Hold 头部+时长）。"""
+    bar_per_min = float(bpm) / 4.0
+    sec_per_bar = 60.0 / bar_per_min
+    bar_shift = float(bar_index_base)
+
+    faces_out: Dict[str, List[Dict]] = {"front": [], "left": [], "right": []}
+    flat_notes: List[Dict] = []
+
+    for face in ("front", "left", "right"):
+        for ev in face_events.get(face, []):
+            ntype = str(ev["type"]).upper()
+            t0_bar = float(ev["time"])
+            t1_bar = float(ev.get("end_time", t0_bar)) if ntype == "HOLD" else t0_bar
+            dur_bar = max(0.0, t1_bar - t0_bar)
+            left_pos = float(ev["pos"])
+            wid = float(ev["wid"])
+            center_pos = left_pos + 0.5 * wid
+            vis_wid = wid if face == "front" else wid * 0.5
+
+            time_ms = (t0_bar * sec_per_bar + float(offset_sec)) * 1000.0
+            dur_ms = dur_bar * sec_per_bar * 1000.0
+
+            rec = {
+                "face": face,
+                "type": ntype,
+                "bar": round(t0_bar + bar_shift, 6),
+                "end_bar": round(t1_bar + bar_shift, 6),
+                "duration_bar": round(dur_bar, 6),
+                "time_ms": round(time_ms, 2),
+                "duration_ms": round(dur_ms, 2),
+                "pos": round(center_pos, 4),
+                "center_pos": round(center_pos, 4),
+                "left_pos": round(left_pos, 4),
+                "width": round(wid, 4),
+                "visual_width": round(vis_wid, 4),
+            }
+            faces_out[face].append(rec)
+            flat_notes.append(rec)
+
+    face_order = {"front": 0, "left": 1, "right": 2}
+    flat_notes.sort(key=lambda n: (n["bar"], face_order[n["face"]], n["center_pos"]))
+
+    payload = {
+        "schema_version": "dynaria-dynode-v1",
+        "bar_index_base": int(bar_index_base),
+        "position_mode": "center",
+        "meta": {
+            "title": title,
+            "bpm": round(float(bpm), 4),
+            "bar_per_min": round(bar_per_min, 4),
+            "offset_ms": round(float(offset_sec) * 1000.0, 2),
+            "offset_sec": round(float(offset_sec), 6),
+            "left_region": left_region,
+            "right_region": right_region,
+            "difficulty": round(float(difficulty), 2),
+            "start_bar": (round(start_bar_0 + bar_shift, 6) if start_bar_0 is not None else None),
+            "end_bar": (round(end_bar_0 + bar_shift, 6) if end_bar_0 is not None else None),
+            "total_notes": len(flat_notes),
+            "front_notes": len(faces_out["front"]),
+            "left_notes": len(faces_out["left"]),
+            "right_notes": len(faces_out["right"]),
+        },
+        "notes": flat_notes,
+        "faces": faces_out,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return len(flat_notes)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Dynamix V1.1 两阶段三面统一谱面生成器")
+    parser = argparse.ArgumentParser(description="Dynamix V1.2 两阶段三面统一谱面生成器（支持 DyNode 工具化原生兼容接口）")
     parser.add_argument("--input", type=Path, required=True, help="输入音频 (.mp3/.wav/.ogg/.flac) 或 .zip")
-    parser.add_argument("--output", type=Path, required=True, help="输出 .xml 路径")
+    parser.add_argument("--output", type=Path, default=None, help="输出标准 Dynamix CMap .xml 路径（与 --output-json 至少提供一个）")
+    parser.add_argument("--output-json", type=Path, default=None, help="可选：额外导出 DyNode 原生格式 JSON（中心坐标 / 毫秒偏移 / Hold 头部+时长 / 可选 1-based 小节）")
     parser.add_argument("--title", type=str, default="", help="XML 曲目名 m_path（默认取 stem-cache-id 或文件名）")
     parser.add_argument("--stem-cache-id", type=str, default="", help="复用 data/separated/<id> 缓存目录名")
     parser.add_argument("--bpm", type=float, default=0.0, help="曲目 BPM（<=0 自动检测）")
-    parser.add_argument("--offset", type=float, default=None, help="首拍偏移秒数（默认自动对齐）")
+    parser.add_argument("--offset", type=float, default=None, help="首拍偏移秒数（默认自动对齐；若同时提供 --offset-ms 则以 --offset-ms 为准）")
+    parser.add_argument("--offset-ms", type=float, default=None, help="首拍偏移毫秒数（DyNode 兼容单位，如 44 或 -135）")
+    parser.add_argument("--bar-index-base", type=int, default=0, choices=[0, 1], help="小节编号基准：0=标准XML从0起（默认），1=DyNode从1起（第一小节=1）")
+    parser.add_argument("--dynode-compat", action="store_true", help="一键开启 DyNode 兼容模式（等价于 --bar-index-base 1，JSON 输出采用 1-based 小节、中心坐标与 Hold 时长）")
     parser.add_argument("--difficulty", type=float, default=14.5, help="目标 Reb 定数（如 12.0 / 14.5 / 15.1）")
     parser.add_argument("--density", type=float, default=0.0, help="目标正面 NPS（<=0 自动查表）")
     parser.add_argument("--style", type=str, default="DEFAULT", help="流派原型（DEFAULT/ARCH_BASS_MIXER/ARCH_SHORT_HOLD_GROOVE/ARCH_TECH_COORD/ARCH_STREAM_KB/ARCH_MELODIC_PAD 或谱师名）")
@@ -372,6 +460,23 @@ def main() -> None:
     parser.add_argument("--disable-critic", action="store_true", help="关闭虚拟打击音效听审后处理")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    if args.output is None and args.output_json is None:
+        parser.error("必须至少指定 --output（.xml）或 --output-json（DyNode JSON）之一。")
+
+    # DyNode 兼容参数归一化（不破坏标准 CMap XML 0-based 规范）
+    bar_index_base = 1 if args.dynode_compat else int(args.bar_index_base)
+    if args.offset_ms is not None:
+        args.offset = float(args.offset_ms) / 1000.0
+    if bar_index_base == 1:
+        if args.start_bar is not None:
+            args.start_bar = float(args.start_bar) - 1.0
+        if args.end_bar is not None:
+            args.end_bar = float(args.end_bar) - 1.0
+        if args.start_bar is not None or args.end_bar is not None:
+            print(
+                f"[DyNode 1-based 小节换算] 输入小节 [{(args.start_bar + 1.0) if args.start_bar is not None else '-'}, "
+                f"{(args.end_bar + 1.0) if args.end_bar is not None else '-'}] -> 内部 0-based [{args.start_bar}, {args.end_bar}]"
+            )
 
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -890,26 +995,48 @@ def main() -> None:
     if hold_guard_stats.get("hold_body_overlaps_fixed", 0) > 0:
         print(f"[黄条体防碰撞终审] 自动修正黄条体碰撞={hold_guard_stats['hold_body_overlaps_fixed']}处")
 
-    total_assets = write_cmap_xml(
-        out_path=args.output,
-        title=xml_title,
-        bpm=bpm,
-        time_offset=offset_sec,
-        left_region=args.left_region,
-        right_region=args.right_region,
-        face_events={"front": front_events, "left": left_events, "right": right_events},
-    )
+    face_events_all = {"front": front_events, "left": left_events, "right": right_events}
+    total_assets = 0
+    if args.output is not None:
+        total_assets = write_cmap_xml(
+            out_path=args.output,
+            title=xml_title,
+            bpm=bpm,
+            time_offset=offset_sec,
+            left_region=args.left_region,
+            right_region=args.right_region,
+            face_events=face_events_all,
+        )
+    json_notes_cnt = 0
+    if args.output_json is not None:
+        json_notes_cnt = write_dynode_json(
+            out_path=args.output_json,
+            title=xml_title,
+            bpm=bpm,
+            offset_sec=offset_sec,
+            left_region=args.left_region,
+            right_region=args.right_region,
+            difficulty=args.difficulty,
+            face_events=face_events_all,
+            bar_index_base=bar_index_base,
+            start_bar_0=args.start_bar,
+            end_bar_0=args.end_bar,
+        )
     n_tap = sum(1 for e in front_events if e["type"] == "NORMAL")
     n_chain = sum(1 for e in front_events if e["type"] == "CHAIN")
     n_hold = sum(1 for e in front_events if e["type"] == "HOLD")
+    out_desc = " + ".join(
+        ([str(args.output)] if args.output is not None else [])
+        + ([f"{args.output_json} (DyNode JSON, base={bar_index_base}, notes={json_notes_cnt})"] if args.output_json is not None else [])
+    )
     print(
-        f"[V1.1 三面统一生成完成] {args.output}\n"
+        f"[V1.2 三面统一生成完成] {out_desc}\n"
         f"  曲目={xml_title} | 定数={args.difficulty} | 原型={eff_style_name} | 阈值={th_f} | 侧板={args.left_region}/{args.right_region}\n"
         f"  正面={len(front_events)} (蓝={n_tap}, 红={n_chain}, 黄={n_hold}) | 左={len(left_events)} | 右={len(right_events)} | XML节点={total_assets}\n"
         f"  正侧避让={hs_stats['front_nudged_away']} | 侧面独奏接管={hs_stats['side_spotlight_handoff']} | 感知侧板模型={'V1.1' if lay_ckpt.get('side_aware') else 'V0.9'}"
     )
     est_model = ensure_dynaria_weight("reb_diff_estimator.pt", models_dir, required=False)
-    if est_model.exists():
+    if args.output is not None and est_model.exists():
         try:
             from src.difficulty_estimator import predict_xml_constant
             est = predict_xml_constant(args.output, model_path=est_model)
