@@ -22,6 +22,7 @@ from scripts.preprocess import STEMS, extract_4stems_v11_from_paths, separate_st
 from scripts.preprocess_v11 import extract_mert_overlap
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.decode_v11 import decode_v11_front_skeleton, run_stage1_unified_v11
+from src.dynode import build_dynode_payload
 from src.front_features import align_mert_to_grid, compute_macro_features
 from src.hf_weights import ensure_dynaria_weight
 from src.hitsound_critic import HitsoundCritic, apply_hitsound_critic_to_skeleton
@@ -95,6 +96,20 @@ class GenerationConfig:
     gain_schedule: str = ""
     stem_gains: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     max_bars: Optional[int] = None
+
+    @classmethod
+    def from_dynode(
+        cls, *, start_bar: Optional[float] = None, end_bar: Optional[float] = None,
+        offset_ms: Optional[float] = None, **options,
+    ) -> GenerationConfig:
+        """从 DyNode 的 1 基小节和毫秒偏移构造标准配置，只在入口处换算。"""
+        if offset_ms is not None:
+            options["offset_sec"] = offset_ms / 1000.0
+        return cls(
+            start_bar=None if start_bar is None else start_bar - 1,
+            end_bar=None if end_bar is None else end_bar - 1,
+            **options,
+        )
 
     def __post_init__(self):
         for bar in (self.start_bar, self.end_bar):
@@ -178,8 +193,7 @@ class GenerationResult:
     bpm: float
     offset_sec: float
     feature_offset_sec: float
-    left_region: str
-    right_region: str
+    config: GenerationConfig
     style: str
     threshold: float
     midi_counts: Optional[dict[str, int]]
@@ -190,10 +204,19 @@ class GenerationResult:
     chain_stats: Optional[dict]
     handshake_stats: dict
 
+    def to_dynode(self, title: str, *, bar_index_base: int = 1) -> dict:
+        """返回与 --output-json 相同的结构，默认采用 DyNode 的 1 基小节。"""
+        return build_dynode_payload(
+            title=title, bpm=self.bpm, offset_sec=self.offset_sec,
+            left_region=self.config.left_region, right_region=self.config.right_region,
+            difficulty=self.config.difficulty, face_events=self.events, bar_index_base=bar_index_base,
+            start_bar_0=self.config.start_bar, end_bar_0=self.config.end_bar,
+        )
+
     def write_xml(self, path: Path, title: str) -> int:
         return write_cmap_xml(
             out_path=Path(path), title=title, bpm=self.bpm, time_offset=self.offset_sec,
-            left_region=self.left_region, right_region=self.right_region, face_events=self.events,
+            left_region=self.config.left_region, right_region=self.config.right_region, face_events=self.events,
         )
 
 
@@ -458,7 +481,7 @@ def _generate(
     return GenerationResult(
         events={"front": front_events, "left": left_events, "right": right_events},
         bpm=bpm, offset_sec=offset_sec, feature_offset_sec=feat_offset_sec,
-        left_region=config.left_region, right_region=config.right_region, style=style,
+        config=config, style=style,
         threshold=th_f, midi_counts=midi_counts, midi_error=midi_error, triplet_beats=patched_beats,
         critic_stats=cr_stats, mixer_runs=mix_shaped, chain_stats=ch_stats, handshake_stats=hs_stats,
     )

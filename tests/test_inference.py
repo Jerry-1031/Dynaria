@@ -11,6 +11,7 @@ import numpy as np
 
 from scripts.validate_xml import validate_xml_file
 from src import inference
+from src.dynode import build_dynode_payload
 from src.inference import AudioCache, GenerationConfig, generate_chart
 
 
@@ -19,6 +20,31 @@ class InferenceTests(unittest.TestCase):
         for start, end in [(4, 4), (2, 1), (None, 0), (-1, 1), (0, float("nan"))]:
             with self.subTest(start=start, end=end), self.assertRaises(ValueError):
                 GenerationConfig(start_bar=start, end_bar=end)
+
+    def test_dynode_input(self):
+        config = GenerationConfig.from_dynode(
+            start_bar=17, end_bar=25, offset_ms=1298, offset_sec=0.2, bpm=182,
+        )
+        self.assertEqual((config.start_bar, config.end_bar, config.offset_sec), (16, 24, 1.298))
+        self.assertEqual(GenerationConfig.from_dynode(offset_ms=0).offset_sec, 0)
+        self.assertEqual(GenerationConfig.from_dynode(offset_ms=-135).offset_sec, -0.135)
+        self.assertEqual(GenerationConfig.from_dynode(start_bar=1.25).start_bar, 0.25)
+        self.assertIsNone(GenerationConfig.from_dynode().offset_sec)
+        with self.assertRaises(ValueError):
+            GenerationConfig.from_dynode(start_bar=0)
+
+    def test_dynode_hold_coordinates(self):
+        hold = dict(type="HOLD", time=2, end_time=2.5, pos=1.5, wid=2)
+        for base in (0, 1):
+            with self.subTest(base=base):
+                data = build_dynode_payload(
+                    "test", 150, 0.15, "MIXER", "PAD", 14.5, {"left": [hold]}, bar_index_base=base,
+                )
+                note, = data["notes"]
+                self.assertEqual(data["faces"]["left"], [note])
+                self.assertEqual((note["bar"], note["end_bar"]), (2 + base, 2.5 + base))
+                self.assertEqual((note["time_ms"], note["duration_ms"]), (3350, 800))
+                self.assertEqual((note["pos"], note["width"], note["visual_width"]), (2.5, 2, 1))
 
     def test_grid_uses_absolute_zero_based_bars(self):
         from scripts.generate_v11 import decode_v11_front_skeleton
@@ -75,6 +101,12 @@ class InferenceTests(unittest.TestCase):
             self.assertEqual(progress[-1], 1.0)
             self.assertEqual(result.offset_sec, config.offset_sec)
             self.assertEqual(set(result.events), {"front", "left", "right"})
+            payload = result.to_dynode("test")
+            meta = payload["meta"]
+            self.assertEqual(payload["schema_version"], "dynaria-dynode-v1")
+            self.assertEqual(payload["bar_index_base"], 1)
+            self.assertEqual((meta["start_bar"], meta["end_bar"], meta["offset_ms"]), (3, 7, 150))
+            self.assertEqual(len(payload["notes"]), sum(map(len, result.events.values())))
             self.assertFalse(list(root.glob("*.xml")))
             output = root / "chart.xml"
             count = result.write_xml(output, "test")

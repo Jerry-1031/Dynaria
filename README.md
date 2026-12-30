@@ -123,7 +123,19 @@ result.write_xml(Path("outputs/section.xml"), title=audio.stem)
 - `result.events` 按 `front`、`left`、`right` 分组。`time` 和长条的 `end_time` 保留全曲小节坐标，`pos` 是 CMap 左边缘，`wid` 是完整宽度。恒定 4/4 拍时，音频秒数为 `result.offset_sec + time * 240 / result.bpm`。
 - `style="AUTO"` 根据侧板自动匹配原型，`"DEFAULT"` 选通用原型。命令行原有的 `--style DEFAULT` 仍采用自动匹配。WebUI 保留原有参数默认值和等效 BPM 换算。
 
-同一首歌反复调参时，可以保留模型和音频缓存。每首歌应使用独立目录，替换音频后请更换缓存路径。以下代码沿用上例的 `audio` 和 `config`。
+对接 DyNode 时可直接传入 **1 基、左闭右开** 的小节范围和毫秒偏移。`from_dynode` 会将输入换算为内部坐标，`to_dynode` 返回与 `--dynode-compat --output-json` 相同的字典，无需手动调整小节编号、中心位置或侧面显示宽度。字段说明见 [DyNode 接口文档](docs/DYNODE_INTEGRATION.md)。
+
+```python
+editor_config = GenerationConfig.from_dynode(
+    bpm=182, offset_ms=1298, start_bar=17, end_bar=25, difficulty=14.5,
+    left_region="MIXER", right_region="PAD", side_density=1.0,
+    chord_bias=-0.05, triple_bias=-0.10, enable_midi=True,
+)
+payload = generate_chart(audio, editor_config).to_dynode(audio.stem)
+print(payload["meta"]["total_notes"])
+```
+
+同一首歌反复调参时，可以保留模型和音频缓存。每首歌应使用独立目录，替换音频后请更换缓存路径。以下代码沿用首个示例的 `audio` 和 `config`。
 
 ```python
 from dataclasses import replace
@@ -150,6 +162,7 @@ Dynaria/
 ├── src/
 │   ├── inference.py             # CLI、WebUI 和 Python 调用共用的推理入口
 │   ├── decode_v11.py            # 三面滑窗预测与正面骨架解码
+│   ├── dynode.py                # CMap 事件转 DyNode JSON 结构
 │   ├── model_v11_unified.py     # 阶段一：三面统一联合架构 (TCN + BiGRU + 真实CFG)
 │   ├── model_v04_layout.py      # 阶段二：感知侧板事件级自回归 Transformer
 │   ├── front_features.py        # MERT 线性插值对齐 + 28维乐句自相似与宏观特征
@@ -171,7 +184,8 @@ Dynaria/
 │   └── validate_xml.py          # 生成谱面并发指力/黄条碰撞/超高速蓝/三明治质检脚本
 ├── configs/                     # 规则配置、排除清单与脱敏 DPO 示例模板
 ├── docs/
-│   └── METHODOLOGY.md           # 面向全音游社区的架构设计与训练方法论白皮书
+│   ├── METHODOLOGY.md           # 面向全音游社区的架构设计与训练方法论白皮书
+│   └── DYNODE_INTEGRATION.md    # DyNode 工具化原生兼容接口规范（1-based/ms/中心坐标/JSON）
 ├── CREDITS.md                   # 协助者与社区致谢
 ├── requirements.txt
 └── LICENSE
@@ -228,7 +242,7 @@ python scripts/train_v11_layout.py
 
 ## 后续路线图与生态接入
 
-- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 DyNode 制谱编辑器的工具化与工作流集成工作将由 [Jerry1031](https://github.com/Jerry-1031) 负责推进，预计在原 [Dynode](https://github.com/NordLandeW/DyNode) 的分支 [Jerry-1031/DyNode](https://github.com/Jerry-1031/DyNode) 上继续开发。
+- **DyNode 编辑器集成与工具化**：后续将 Dynaria 接入 DyNode 制谱编辑器的工具化与工作流集成工作将由 [Jerry1031](https://github.com/Jerry-1031) 负责推进，预计在原 [Dynode](https://github.com/NordLandeW/DyNode) 的分支 [Jerry-1031/DyNode](https://github.com/Jerry-1031/DyNode) 上继续开发（`v1.2.0` 已内置 `--dynode-compat` / `--offset-ms` / `--output-json` 原生适配接口，详见 [docs/DYNODE_INTEGRATION.md](docs/DYNODE_INTEGRATION.md)）。
 - **架构演进**：探索非均匀变速网格、低中难度蒸馏、端到端连续滑轨轨迹头及面向更多音游社区的通用适配层。
 
 ## 人工反馈与精修投稿（Human Feedback）

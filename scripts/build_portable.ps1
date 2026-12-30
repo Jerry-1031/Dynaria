@@ -66,8 +66,10 @@ foreach ($rootFile in @("app.py", "README.md", "CREDITS.md", "LICENSE")) {
         Copy-Item (Join-Path $Root $rootFile) (Join-Path $PkgDir $rootFile) -Force
     }
 }
-if (Test-Path "$Root\docs\METHODOLOGY.md") {
-    Copy-Item "$Root\docs\METHODOLOGY.md" "$PkgDir\docs\METHODOLOGY.md" -Force
+foreach ($docFile in @("METHODOLOGY.md", "DYNODE_INTEGRATION.md")) {
+    if (Test-Path "$Root\docs\$docFile") {
+        Copy-Item "$Root\docs\$docFile" "$PkgDir\docs\$docFile" -Force
+    }
 }
 if (Test-Path "$Root\configs\charting_rules.json") {
     Copy-Item "$Root\configs\charting_rules.json" "$PkgDir\configs\charting_rules.json" -Force
@@ -265,7 +267,8 @@ $env:PATH = "$PWD\tools;$env:PATH"
 
 ### 常用参数速查
 - `--bpm <float>`：若用户明确给出 BPM 请传入；省略时自动调用高精度抗谐波 BPM 检测。
-- `--offset <sec>`：手动指定 XML 偏移（单位：秒，如 `0.044`）；省略时自动检测鼓点对齐。
+- `--offset <sec>` / `--offset-ms <ms>`：手动指定偏移（支持秒或 DyNode 毫秒单位）；省略时自动检测鼓点对齐。
+- `--dynode-compat` + `--output-json <path>`：开启 DyNode 兼容模式（1-based 小节编号、中心点坐标、`HOLD` 头部+时长、毫秒偏移，详见 `docs\DYNODE_INTEGRATION.md`）。
 - `--difficulty <float>`：目标定数（推荐 `12.0`~`15.5`；`>=13.5` 自动路由至 V1.2 GIGA 专精权重）。
 - `--left-region` / `--right-region`：可选 `MIXER`、`PAD`、`MULTI`、`NONE`。
   - 电子/Bass/高速综合曲推荐 `MIXER` + `PAD` 或 `MIXER` + `MIXER`；
