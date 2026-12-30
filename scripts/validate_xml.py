@@ -106,6 +106,7 @@ def validate_xml_file(xml_path: Path) -> Dict:
     sandwiches = 0
     hold_body_overlaps = 0
     ultra_fast_jacks = 0
+    sub50ms_blue_taps = 0
     exact_repeats = total_trans = 0
 
     for face, evs in face_events.items():
@@ -142,6 +143,8 @@ def validate_xml_file(xml_path: Path) -> Dict:
                             if _interval_overlap(a["pos"], a["wid"], b["pos"], b["wid"]):
                                 bullet_overlaps += 1
                             counted_bullet = True
+                        if a["type"] == "NORMAL" and dt_ab < 0.052:
+                            sub50ms_blue_taps += 1
                         if a["type"] == "NORMAL" and dt_ab < 0.100 and abs(a["pos"] - b["pos"]) < 0.35:
                             ultra_fast_jacks += 1
                             break
@@ -192,6 +195,7 @@ def validate_xml_file(xml_path: Path) -> Dict:
         "same_time_overlap_pct": round(same_time_overlaps / max(same_time_pairs, 1) * 100.0, 2),
         "hold_body_overlaps": hold_body_overlaps,
         "ultra_fast_jacks": ultra_fast_jacks,
+        "sub50ms_blue_taps": sub50ms_blue_taps,
         "bullet_500ms_overlap_pct": round(bullet_overlaps / max(bullet_pairs, 1) * 100.0, 2),
         "exact_pos_repeat_pct": round(exact_repeats / max(total_trans, 1) * 100.0, 2),
         "chain_tap_chain_sandwiches": sandwiches,
@@ -218,7 +222,7 @@ def main() -> int:
         status = "PASS" if res["ok"] else "FAIL"
         print(
             f"[{status}] {p.name} | 音符={m.get('total_notes',0)} | 最大并发指={m.get('max_concurrent_fingers',0)}(超双指{m.get('over_two_finger_moments',0)}次) | "
-            f"同刻重叠={m.get('same_time_overlap_pct',0):.1f}% | 黄条体碰撞={m.get('hold_body_overlaps',0)} | 微纵连(<100ms)={m.get('ultra_fast_jacks',0)} | "
+            f"同刻重叠={m.get('same_time_overlap_pct',0):.1f}% | 黄条体碰撞={m.get('hold_body_overlaps',0)} | 超高速蓝(<52ms)={m.get('sub50ms_blue_taps',0)} | 微纵连(<100ms)={m.get('ultra_fast_jacks',0)} | "
             f"同位重复={m.get('exact_pos_repeat_pct',0):.1f}% | 蓝包红三明治={m.get('chain_tap_chain_sandwiches',0)}"
         )
         if res["errors"]:

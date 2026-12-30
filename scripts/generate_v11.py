@@ -32,6 +32,7 @@ from scripts.extract_mert import extract_mert_sequence, load_mix_from_stems
 from scripts.generate import estimate_inference_offset_sec, write_cmap_xml
 from scripts.generate_v04 import run_stage2_layout
 from scripts.preprocess import STEMS, extract_4stems_v11_from_paths, separate_stems
+from scripts.preprocess_v11 import extract_mert_overlap
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.front_features import align_mert_to_grid, compute_macro_features
 from src.hf_weights import ensure_dynaria_weight
@@ -39,6 +40,7 @@ from src.hitsound_critic import HitsoundCritic, apply_hitsound_critic_to_skeleto
 from src.midi_side import (
     apply_midi_skeleton_refinement,
     build_midi_grid_context,
+    build_vocal_aware_pitch_curve,
     extract_song_midi_bundle,
 )
 from src.model_v04_layout import FrontLayoutTransformer
@@ -489,10 +491,9 @@ def main() -> None:
             mert_feats = align_mert_to_grid(mert_path, grid_times)
         else:
             mert_model = AutoModel.from_pretrained("m-a-p/MERT-v1-95M", trust_remote_code=True).eval().to(device)
-            wav_24k = load_mix_from_stems(Path(stem_paths["drums"]).parent, stem_gains=[1.0, 1.0, 1.0, 1.0])
-            mert_seq = extract_mert_sequence(mert_model, wav_24k, device)
+            mert_seq, mert_dur = extract_mert_overlap(audio_path, mert_model, device)
             tmp_mert = Path(td) / "mert_tmp.npz"
-            np.savez_compressed(tmp_mert, mert=mert_seq, duration_sec=np.float32(duration), fps=np.float32(len(mert_seq) / max(duration, 1e-4)))
+            np.savez_compressed(tmp_mert, mert=mert_seq, duration_sec=np.float32(mert_dur), fps=np.float32(len(mert_seq) / max(mert_dur, 1e-4)))
             mert_feats = align_mert_to_grid(tmp_mert, grid_times)
             del mert_model
             if device.type == "cuda":
@@ -508,7 +509,7 @@ def main() -> None:
             midi_cache = (ROOT_DIR / "data" / "midi" / f"{song_id}.npz") if args.stem_cache_id.strip() else None
             midi_bundle = extract_song_midi_bundle(stem_paths, cache_npz_path=midi_cache, bpm=bpm)
             midi_ctx = build_midi_grid_context(midi_bundle, num_steps=num_steps, bpm=bpm, offset_sec=feat_offset_sec, grid_div=grid_div)
-            print(f"[MIDI 侧] Other={midi_ctx['other_count']} | Bass={midi_ctx['bass_count']} | 真三连音小节={len(midi_ctx.get('triplet_bars', []))}")
+            print(f"[MIDI 侧] Other={midi_ctx['other_count']} | Bass={midi_ctx['bass_count']} | Vocals={midi_ctx.get('vocals_count', 0)} | 真三连音小节={len(midi_ctx.get('triplet_bars', []))}")
 
         # 准备虚拟 1.5x BPM 三连音双通道（当 MIDI 检出真三连音小节时）
         virtual_trip_pack = None
@@ -637,6 +638,34 @@ def main() -> None:
     # 折衷防误采策略：仅对「模型已过线 + p_union>=0.45 + MIDI 旋律印证」的连奏 Lead 拍点免于振幅弱门控误杀；
     # 对奇 1/16 临界 Lead（0.24 <= p_front < th_f），须满足四重严苛锁（p_union>=0.36 + MIDI + nov2>=0.50 + mixOn>=0.85）才补回
     front_type_use = preds["front_type"].copy()
+    # 正侧概率夹缝兜底（Union-Onset 保护）：防止 1/8 强拍在正/侧分流时两头均差一点过线而导致整小节发空
+    rescued_crack = 0
+    if args.left_region != "NONE" or args.right_region != "NONE":
+        p_fr_c = 1.0 - front_type_use[:, 0]
+        p_un_c = preds["union_onset"]
+        p_l_c = 1.0 - preds["left_type"][:, 0]
+        p_r_c = 1.0 - preds["right_type"][:, 0]
+        u_gate = max(0.54, th_f + 0.16)
+        f_floor = max(0.24, th_f - 0.10)
+        for t in range(0, num_steps, 6):
+            if p_fr_c[t] >= th_f or p_fr_c[t] < f_floor:
+                continue
+            if float(p_un_c[t]) < u_gate:
+                continue
+            lo_s, hi_s = max(0, t - 1), min(num_steps, t + 2)
+            if float(p_l_c[lo_s:hi_s].max()) >= 0.45 or float(p_r_c[lo_s:hi_s].max()) >= 0.45:
+                continue
+            target_p = min(0.88, th_f + 0.025)
+            sub = front_type_use[t, 1:4].copy()
+            ss = float(sub.sum())
+            if ss <= 1e-6:
+                sub = np.array([1.0, 0.0, 0.0], dtype=np.float32); ss = 1.0
+            front_type_use[t, 0] = 1.0 - target_p
+            front_type_use[t, 1:4] = sub * (target_p / ss)
+            rescued_crack += 1
+        if rescued_crack > 0:
+            print(f"[正侧夹缝并集兜底] 抢救两头落空 1/8 强拍 {rescued_crack} 拍")
+
     rescued_odd16 = 0
     if args.difficulty >= 13.5 and midi_ctx is not None:
         o_midi_set = set(midi_ctx["other_onset_steps"])
@@ -691,17 +720,17 @@ def main() -> None:
         # 保护「模型已过线 + p_union>=0.45 + 真实音高切换(nov2>=0.30) + MIDI 旋律印证」的连奏 Lead 音符，
         # 既防止纯振幅弱门控误杀连奏 Lead，又过滤掉无音高变化的混响尾音（防误采）
         o_midi_set = set(midi_ctx["other_onset_steps"])
+        v_midi_set = set(midi_ctx.get("vocals_onset_steps", set()))
         p_un_raw = preds["union_onset"]
         nov2_arr = macro_feats[:, 19]
+        v_share_arr = stem_feats_raw[:, 2, 78] if stem_feats_raw.shape[-1] >= 79 else np.zeros(num_steps, dtype=np.float32)
         for ev in skeleton:
             st = int(ev["step"])
-            if (
-                0 <= st < num_steps
-                and float(p_un_raw[st]) >= 0.45
-                and float(nov2_arr[st]) >= 0.30
-                and any((st + d) in o_midi_set for d in (-1, 0, 1))
-            ):
-                midi_protected_steps.add(st)
+            if 0 <= st < num_steps and float(p_un_raw[st]) >= 0.45:
+                is_other_lead = float(nov2_arr[st]) >= 0.30 and any((st + d) in o_midi_set for d in (-1, 0, 1))
+                is_vocal_syll = float(v_share_arr[st]) >= 0.22 and any((st + d) in v_midi_set for d in (-1, 0, 1))
+                if is_other_lead or is_vocal_syll:
+                    midi_protected_steps.add(st)
 
     skeleton, ref_stats = refine_v05_skeleton(
         skeleton, front_type_use, stem_feats[:, :, :78], bpm, feat_offset_sec, grid_div,
@@ -774,12 +803,18 @@ def main() -> None:
     pad_probs = ([p_l_any] if args.left_region in ("PAD", "MULTI") else []) + ([p_r_any] if args.right_region in ("PAD", "MULTI") else [])
     mix_probs = ([p_l_any] if args.left_region == "MIXER" else []) + ([p_r_any] if args.right_region == "MIXER" else [])
 
-    # 单侧 PAD 目标密度：Lv.12 约 0.42 NPS/侧，Lv.14.5 约 0.65 NPS/侧；
-    # 单侧 MIXER 收紧至真谱干脆连扫区（Lv.14.5 约 0.90~1.15 NPS ≈ 120~200 颗，彻底杜绝 600 颗满墙塞爆）
-    per_pad_nps = float(np.clip(0.28 + max(0.0, args.difficulty - 10.0) * 0.085, 0.25, 0.85)) * float(args.side_density)
+    # 单侧 PAD 目标密度（V1.2 对齐真实人工统计口径，根治 MIXER+PAD 下 PAD 发空）：
+    # - MIXER+PAD 中真实单侧 PAD 中位数 0.79~1.15 NPS（Lv.13≈0.76, Lv.14.5≈0.98）
+    # - PAD+PAD 中单侧 PAD 保持均衡舒适区间（Lv.13≈0.62, Lv.14.5≈0.78）
+    is_mix_plus_pad = (len(pad_probs) == 1) and (len(mix_probs) == 1)
+    if is_mix_plus_pad:
+        per_pad_nps = float(np.clip(0.48 + max(0.0, args.difficulty - 10.0) * 0.11, 0.45, 1.15)) * float(args.side_density)
+    else:
+        per_pad_nps = float(np.clip(0.36 + max(0.0, args.difficulty - 10.0) * 0.095, 0.32, 0.92)) * float(args.side_density)
     per_mix_nps = float(np.clip(0.38 + max(0.0, args.difficulty - 10.0) * 0.12, 0.35, 1.15)) * float(args.side_density)
-    th_pad = _calibrate_side_th(pad_probs, per_pad_nps * len(pad_probs) * active_dur * 1.12, False, 0.36, 0.84) if pad_probs else 0.45
-    th_mix = _calibrate_side_th(mix_probs, per_mix_nps * len(mix_probs) * active_dur * 0.95, True, 0.48, 0.90) if mix_probs else 0.50
+    mix_lo = 0.36 if args.difficulty < 13.5 else 0.46
+    th_pad = _calibrate_side_th(pad_probs, per_pad_nps * len(pad_probs) * active_dur * 1.18, False, 0.28, 0.84) if pad_probs else 0.45
+    th_mix = _calibrate_side_th(mix_probs, per_mix_nps * len(mix_probs) * active_dur * 0.95, True, mix_lo, 0.90) if mix_probs else 0.50
     print(f"[自适应侧面阈值] th_pad={th_pad:.3f} | th_mix={th_mix:.3f}")
 
     pseudo_front = [
@@ -800,8 +835,8 @@ def main() -> None:
         max_total_fingers=effective_max_fingers,
         start_bar_filter=args.start_bar, end_bar_filter=args.end_bar,
     )
-    # MIXER 音高/频谱质心驱动动态大滑轨（根治单指放置不动全接）
-    midi_pc = midi_ctx["other_pitch_curve"] if midi_ctx is not None else None
+    # MIXER 音高/频谱质心驱动动态大滑轨 + V1.2 人声自适应主旋律音高曲线（人声段跟唱排键）
+    midi_pc = build_vocal_aware_pitch_curve(midi_ctx, stem_feats_raw)
     left_events, l_mix_stats = shape_mixer_anti_afk_trajectories(
         left_events, args.left_region, stem_feats_raw, grid_div=grid_div, midi_pitch_curve=midi_pc,
     )

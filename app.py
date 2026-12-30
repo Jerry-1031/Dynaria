@@ -1,4 +1,4 @@
-"""Dynaria V1.1.6 — Dynamix 三面统一 AI 辅助写谱助手（中文 WebUI）。
+"""Dynaria V1.2.0 — Dynamix 三面统一 AI 辅助写谱助手（中文 WebUI）。
 
 核心能力：
 - 阶段一 UnifiedOnsetV11 三面统一联合模型（Lv.13.5+ 自动路由 GIGA 14–15 专精权重与 +1/32 红滑键头）
@@ -54,6 +54,7 @@ from scripts.generate import estimate_inference_offset_sec, write_cmap_xml
 from scripts.generate_v04 import run_stage2_layout
 from scripts.generate_v11 import decode_v11_front_skeleton, run_stage1_unified_v11
 from scripts.preprocess import STEMS, extract_4stems_v11_from_paths, separate_stems
+from scripts.preprocess_v11 import extract_mert_overlap
 from scripts.render_compare import clip_xml_bytes
 from scripts.train_v11_layout import build_side_cond_for_skeleton
 from src.front_features import align_mert_to_grid, compute_macro_features
@@ -62,6 +63,7 @@ from src.hitsound_critic import HitsoundCritic, apply_hitsound_critic_to_skeleto
 from src.midi_side import (
     apply_midi_skeleton_refinement,
     build_midi_grid_context,
+    build_vocal_aware_pitch_curve,
     extract_song_midi_bundle,
 )
 from src.model_v04_layout import FrontLayoutTransformer
@@ -217,7 +219,7 @@ def ensure_song_cache(audio_path: Path, progress=None) -> Tuple[Dict[str, Path],
     key = _file_md5_short(audio_path)
     song_cache = CACHE_DIR / f"song_{key}"
     stem_dir = song_cache / "stems"
-    mert_path = song_cache / "mert.npz"
+    mert_path = song_cache / "mert_v2.npz"
     midi_path = song_cache / "midi.npz"
 
     stems_ready = all((stem_dir / f"{s}.wav").exists() for s in STEMS)
@@ -241,9 +243,7 @@ def ensure_song_cache(audio_path: Path, progress=None) -> Tuple[Dict[str, Path],
         if progress is not None:
             progress(0.55, desc="首次导入该曲：正在提取 MERT 音乐语义表征…")
         mert_model = AutoModel.from_pretrained("m-a-p/MERT-v1-95M", trust_remote_code=True).eval().to(_DEVICE)
-        wav_24k = load_mix_from_stems(stem_dir)
-        dur = len(wav_24k) / 24000.0
-        mert_seq = extract_mert_sequence(mert_model, wav_24k, _DEVICE)
+        mert_seq, dur = extract_mert_overlap(audio_path, mert_model, _DEVICE)
         np.savez_compressed(
             mert_path,
             mert=mert_seq,
@@ -641,6 +641,30 @@ def generate_chart_action(
         th_f = round(0.5 * (lo_t + hi_t), 3)
 
     front_type_use = preds["front_type"].copy()
+    if l_reg_str != "NONE" or r_reg_str != "NONE":
+        p_fr_c = 1.0 - front_type_use[:, 0]
+        p_un_c = preds["union_onset"]
+        p_l_c = 1.0 - preds["left_type"][:, 0]
+        p_r_c = 1.0 - preds["right_type"][:, 0]
+        u_gate = max(0.54, th_f + 0.16)
+        f_floor = max(0.24, th_f - 0.10)
+        for t in range(0, num_steps, 6):
+            if p_fr_c[t] >= th_f or p_fr_c[t] < f_floor:
+                continue
+            if float(p_un_c[t]) < u_gate:
+                continue
+            lo_s, hi_s = max(0, t - 1), min(num_steps, t + 2)
+            if float(p_l_c[lo_s:hi_s].max()) >= 0.45 or float(p_r_c[lo_s:hi_s].max()) >= 0.45:
+                continue
+            target_p = min(0.88, th_f + 0.025)
+            sub = front_type_use[t, 1:4].copy()
+            ss = float(sub.sum())
+            if ss <= 1e-6:
+                sub = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+                ss = 1.0
+            front_type_use[t, 0] = 1.0 - target_p
+            front_type_use[t, 1:4] = sub * (target_p / ss)
+
     if float(difficulty) >= 13.5 and midi_ctx is not None:
         o_midi_set = set(midi_ctx["other_onset_steps"])
         p_fr_raw = 1.0 - front_type_use[:, 0]
@@ -693,17 +717,17 @@ def generate_chart_action(
             trip_idx = np.where(pure_trip_step_mask & ((np.arange(num_steps) % 4) == 0))[0]
             midi_protected_steps |= set(int(x) for x in trip_idx)
         o_midi_set = set(midi_ctx["other_onset_steps"])
+        v_midi_set = set(midi_ctx.get("vocals_onset_steps", set()))
         p_un_raw = preds["union_onset"]
         nov2_arr = macro_feats[:, 19]
+        v_share_arr = stem_feats_raw[:, 2, 78] if stem_feats_raw.shape[-1] >= 79 else np.zeros(num_steps, dtype=np.float32)
         for ev in skeleton:
             st = int(ev["step"])
-            if (
-                0 <= st < num_steps
-                and float(p_un_raw[st]) >= 0.45
-                and float(nov2_arr[st]) >= 0.30
-                and any((st + d) in o_midi_set for d in (-1, 0, 1))
-            ):
-                midi_protected_steps.add(st)
+            if 0 <= st < num_steps and float(p_un_raw[st]) >= 0.45:
+                is_other_lead = float(nov2_arr[st]) >= 0.30 and any((st + d) in o_midi_set for d in (-1, 0, 1))
+                is_vocal_syll = float(v_share_arr[st]) >= 0.22 and any((st + d) in v_midi_set for d in (-1, 0, 1))
+                if is_other_lead or is_vocal_syll:
+                    midi_protected_steps.add(st)
 
     skeleton, _ = refine_v05_skeleton(
         skeleton, front_type_use, stem_feats[:, :, :78], equiv_bpm, feat_off_sec, _GRID_DIV,
@@ -752,7 +776,7 @@ def generate_chart_action(
     left_events: List[Dict] = []
     right_events: List[Dict] = []
     mix_stats_txt = ""
-    midi_pc = midi_ctx["other_pitch_curve"] if midi_ctx is not None else None
+    midi_pc = build_vocal_aware_pitch_curve(midi_ctx, stem_feats_raw)
 
     if "关闭" not in str(side_mode):
         pseudo_front = [
@@ -771,10 +795,15 @@ def generate_chart_action(
             p_r_any = 1.0 - preds["right_type"][:, 0]
             pad_probs = ([p_l_any] if l_reg_str in ("PAD", "MULTI") else []) + ([p_r_any] if r_reg_str in ("PAD", "MULTI") else [])
             mix_probs = ([p_l_any] if l_reg_str == "MIXER" else []) + ([p_r_any] if r_reg_str == "MIXER" else [])
-            per_pad_nps = float(np.clip(0.28 + max(0.0, float(difficulty) - 10.0) * 0.085, 0.25, 0.85)) * float(side_density)
+            is_mix_plus_pad = (len(pad_probs) == 1) and (len(mix_probs) == 1)
+            if is_mix_plus_pad:
+                per_pad_nps = float(np.clip(0.48 + max(0.0, float(difficulty) - 10.0) * 0.11, 0.45, 1.15)) * float(side_density)
+            else:
+                per_pad_nps = float(np.clip(0.36 + max(0.0, float(difficulty) - 10.0) * 0.095, 0.32, 0.92)) * float(side_density)
             per_mix_nps = float(np.clip(0.38 + max(0.0, float(difficulty) - 10.0) * 0.12, 0.35, 1.15)) * float(side_density)
-            th_pad = _calibrate_side_th(pad_probs, per_pad_nps * len(pad_probs) * active_dur * 1.12, False, 0.36, 0.84) if pad_probs else 0.45
-            th_mix = _calibrate_side_th(mix_probs, per_mix_nps * len(mix_probs) * active_dur * 0.95, True, 0.48, 0.90) if mix_probs else 0.50
+            mix_lo = 0.36 if float(difficulty) < 13.5 else 0.46
+            th_pad = _calibrate_side_th(pad_probs, per_pad_nps * len(pad_probs) * active_dur * 1.18, False, 0.28, 0.84) if pad_probs else 0.45
+            th_mix = _calibrate_side_th(mix_probs, per_mix_nps * len(mix_probs) * active_dur * 0.95, True, mix_lo, 0.90) if mix_probs else 0.50
 
             side_preds_compat = {
                 "l_tp": preds["left_type"], "r_tp": preds["right_type"],
@@ -925,10 +954,10 @@ def build_ui() -> gr.Blocks:
         else "当前推理设备：**CPU通用模式**（首次导入新歌需1–2分钟分轨，之后同曲调参秒出；装有N卡可双击「可选_开启N卡GPU加速.bat」）"
     )
 
-    with gr.Blocks(title="Dynaria V1.1.6 — Dynamix 三面统一 AI 辅助写谱助手") as demo:
+    with gr.Blocks(title="Dynaria V1.2.0 — Dynamix 三面统一 AI 辅助写谱助手") as demo:
         gr.Markdown(
-            f"# Dynaria V1.1.6 — Dynamix 三面统一 AI 辅助写谱助手\n"
-            f"基于`HTDemucs`四轨81维特征 + `MERT-v1-95M` + `UnifiedOnsetV11`（含GIGA 14–15专精）+ 虚拟打击音效听审`HitsoundCritic` + 感知侧板`FrontLayoutV11`（DPO对齐）。{device_badge}"
+            f"# Dynaria V1.2.0 — Dynamix 三面统一 AI 辅助写谱助手\n"
+            f"基于`HTDemucs`四轨81维特征 + `MERT-v1-95M` + `UnifiedOnsetV11`（V1.2全能/GIGA专精）+ 虚拟打击音效听审`HitsoundCritic` + 感知侧板`FrontLayoutV11`（DPO对齐）。{device_badge}"
         )
 
         with gr.Row():

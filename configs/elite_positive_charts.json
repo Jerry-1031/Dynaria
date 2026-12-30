@@ -551,6 +551,20 @@
       "charter": "Xenokega as \"苦难陈述者\"",
       "diff": "GIGA15",
       "source": "Xenokega_modern"
+    },
+    {
+      "id": "SECRETWEAPON(TangScend)__MEGA",
+      "title": "SECRET;WEAPON",
+      "charter": "TangScend",
+      "diff": "MEGA14",
+      "source": "V1.2_vocal_growl_anchor"
+    },
+    {
+      "id": "Complextro_Demo(Xenokega)__GIGA",
+      "title": "Complextro Demo",
+      "charter": "Xenokega",
+      "diff": "GIGA15",
+      "source": "V1.2_growl_anchor"
     }
   ]
 }

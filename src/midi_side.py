@@ -113,13 +113,29 @@ def extract_song_midi_bundle(
     bpm: float = 120.0,
     force_recompute: bool = False,
 ) -> Dict[str, np.ndarray]:
-    """提取或读取缓存的歌曲双轨（other + bass）MIDI 音符包。"""
+    """提取或读取缓存的歌曲三轨（other + bass + vocals）MIDI 音符包。"""
+    need_vocals = ("vocals" in stem_paths) and Path(stem_paths["vocals"]).exists()
     if cache_npz_path is not None and cache_npz_path.exists() and not force_recompute:
         data = np.load(cache_npz_path)
         bundle = {
             "other": data["other"].astype(np.float32),
             "bass": data["bass"].astype(np.float32),
         }
+        if "vocals" in data:
+            bundle["vocals"] = data["vocals"].astype(np.float32)
+        elif need_vocals:
+            vocals_notes = transcribe_stem_onnx(
+                stem_paths["vocals"],
+                onset_threshold=0.45,
+                frame_threshold=0.30,
+                minimum_note_length_ms=60.0,
+                minimum_frequency=80.0,
+                maximum_frequency=1800.0,
+            )
+            bundle["vocals"] = vocals_notes
+            np.savez_compressed(cache_npz_path, other=bundle["other"], bass=bundle["bass"], vocals=vocals_notes)
+        else:
+            bundle["vocals"] = np.zeros((0, 4), dtype=np.float32)
     else:
         other_notes = transcribe_stem_onnx(
             stem_paths["other"],
@@ -137,10 +153,21 @@ def extract_song_midi_bundle(
             minimum_frequency=30.0,
             maximum_frequency=360.0,
         )
-        bundle = {"other": other_notes, "bass": bass_notes}
+        if need_vocals:
+            vocals_notes = transcribe_stem_onnx(
+                stem_paths["vocals"],
+                onset_threshold=0.45,
+                frame_threshold=0.30,
+                minimum_note_length_ms=60.0,
+                minimum_frequency=80.0,
+                maximum_frequency=1800.0,
+            )
+        else:
+            vocals_notes = np.zeros((0, 4), dtype=np.float32)
+        bundle = {"other": other_notes, "bass": bass_notes, "vocals": vocals_notes}
         if cache_npz_path is not None:
             cache_npz_path.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(cache_npz_path, other=other_notes, bass=bass_notes)
+            np.savez_compressed(cache_npz_path, other=other_notes, bass=bass_notes, vocals=vocals_notes)
 
     if out_midi_path is not None:
         export_bundle_to_midi(bundle, out_midi_path, bpm=bpm)
@@ -238,6 +265,31 @@ def build_midi_grid_context(
         ch_off=8, poly_div=3.0, pitch_lo=28.0, pitch_span=32.0,
     )
 
+    # V1.2 新增：独立解析 vocals 轨人声吐字起音与连续人声音高曲线（不改动原 [T, 16] 维度）
+    v_notes = midi_bundle.get("vocals", np.zeros((0, 4), dtype=np.float32))
+    v_steps: Set[int] = set()
+    v_pitch_sum = np.zeros(num_steps, dtype=np.float32)
+    v_pitch_w = np.zeros(num_steps, dtype=np.float32)
+    v_active = np.zeros(num_steps, dtype=np.float32)
+    for s_sec, e_sec, pitch, amp in v_notes:
+        s_bar = (float(s_sec) - offset_sec) / sec_per_bar
+        e_bar = (float(e_sec) - offset_sec) / sec_per_bar
+        s_idx = int(round(s_bar * grid_div))
+        if s_idx < 0 or s_idx >= num_steps:
+            continue
+        e_idx = int(np.clip(round(e_bar * grid_div), s_idx, num_steps - 1))
+        if float(amp) >= 0.28:
+            v_steps.add(s_idx)
+        v_pitch_sum[s_idx : e_idx + 1] += float(pitch) * float(amp)
+        v_pitch_w[s_idx : e_idx + 1] += float(amp)
+        v_active[s_idx : e_idx + 1] = 1.0
+    v_pitch_curve = np.full(num_steps, 0.5, dtype=np.float32)
+    last_vp = 0.5
+    for t in range(num_steps):
+        if v_pitch_w[t] > 1e-6:
+            last_vp = float(np.clip((v_pitch_sum[t] / v_pitch_w[t] - 48.0) / 36.0, 0.0, 1.0))
+        v_pitch_curve[t] = last_vp
+
     # 识别连续的真 12 分/24 分旋律三连音簇（允许相邻间隔为 4/48=1/12 或 2/48=1/24 或跨越 1 拍）
     sorted_all_o = sorted(o_steps)
     verified_triplet_steps: Set[int] = set()
@@ -252,9 +304,9 @@ def build_midi_grid_context(
         if (has_prev_12 and has_next_12) or (has_prev_24 and has_next_24) or strong_12:
             verified_triplet_steps.add(t)
 
-    # 汇总所有 MIDI 起音秒数（用于快速 ±38ms 反虚空校验）
+    # 汇总所有 MIDI 起音秒数（用于快速 ±38ms 反虚空校验，含人声吐字）
     all_onsets_sec = []
-    for key in ("other", "bass"):
+    for key in ("other", "bass", "vocals"):
         arr = midi_bundle.get(key, np.zeros((0, 4), dtype=np.float32))
         if len(arr):
             all_onsets_sec.append(arr[arr[:, 3] >= 0.24, 0])
@@ -322,8 +374,11 @@ def build_midi_grid_context(
         "features": feats,                          # [T, 16]
         "other_pitch_curve": o_pitch_curve,         # [T] 无八度折返连续音高
         "bass_pitch_curve": b_pitch_curve,          # [T]
+        "vocals_pitch_curve": v_pitch_curve,        # [T] 人声旋律音高曲线（V1.2）
+        "vocals_active": v_active,                  # [T] 人声 MIDI 活跃掩码
         "other_onset_steps": o_steps,
         "bass_onset_steps": b_steps,
+        "vocals_onset_steps": v_steps,
         "other_step_map": o_step_map,
         "bass_step_map": b_step_map,
         "verified_triplet_steps": verified_triplet_steps,
@@ -332,7 +387,31 @@ def build_midi_grid_context(
         "midi_onset_secs": midi_onset_secs,
         "other_count": int(len(midi_bundle.get("other", []))),
         "bass_count": int(len(midi_bundle.get("bass", []))),
+        "vocals_count": int(len(v_notes)),
     }
+
+
+def build_vocal_aware_pitch_curve(
+    midi_ctx: Optional[Dict[str, object]],
+    stem_feats_raw: Optional[np.ndarray],
+) -> Optional[np.ndarray]:
+    """V1.2 人声自适应主旋律音高曲线：人声主导时平滑切换跟随人声高低音，器乐段跟随 Lead/Other。"""
+    if midi_ctx is None:
+        return None
+    o_pc = midi_ctx.get("other_pitch_curve")
+    v_pc = midi_ctx.get("vocals_pitch_curve")
+    v_act = midi_ctx.get("vocals_active")
+    if o_pc is None:
+        return v_pc
+    if v_pc is None or v_act is None or stem_feats_raw is None or stem_feats_raw.shape[-1] < 79:
+        return o_pc
+    n = min(len(o_pc), len(v_pc), len(stem_feats_raw))
+    v_share = stem_feats_raw[:n, 2, 78].astype(np.float32)
+    o_share = stem_feats_raw[:n, 3, 78].astype(np.float32)
+    # 仅在人声真实活跃（MIDI有音高且响度占比显著）时平滑切入人声音高权重
+    w_v = np.clip((v_share / (v_share + o_share + 1e-4) - 0.30) * 1.8, 0.0, 0.85) * v_act[:n]
+    blended = (1.0 - w_v) * o_pc[:n] + w_v * v_pc[:n]
+    return blended.astype(np.float32)
 
 
 def apply_midi_skeleton_refinement(

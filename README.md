@@ -65,8 +65,8 @@ pip install -r requirements.txt
 预训练权重已托管至 Hugging Face：[https://huggingface.co/PurpleDuck810/Dynaria](https://huggingface.co/PurpleDuck810/Dynaria)
 
 - **自动拉取（推荐）**：直接运行 `scripts/generate_v11.py` 或 `python app.py`，若 `models/` 目录缺少对应权重，将自动从 `PurpleDuck810/Dynaria` 下载（国内用户可先设置 `HF_ENDPOINT=https://hf-mirror.com` 加速）。
-- **零配置整合包**：不熟悉 Python 环境的谱师可直接前往 [GitHub Releases](https://github.com/PurpleDuck810/Dynaria/releases) 下载 `Dynaria-v1.1.5-Portable.zip` 双击运行。
-- **手动下载**：也可从 Hugging Face 手动下载 `v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt`、`reb_diff_estimator.pt` 放入 `models/` 目录。
+- **零配置整合包**：不熟悉 Python 环境的谱师可直接前往 [GitHub Releases](https://github.com/PurpleDuck810/Dynaria/releases) 下载 `Dynaria-v1.2.0-Portable.zip` 双击运行（包内附带 `AGENTS.md`，可直接交给本地 Agent 工具自动无头调用出谱）。
+- **手动下载**：也可从 Hugging Face 手动下载 `v11_unified_best.pt`、`v11_unified_giga1415.pt`、`v11_layout_best.pt`、`v11_hitsound_critic.pt`、`reb_diff_estimator.pt` 放入 `models/` 目录。
 
 ## 快速推理：端到端生成 Dynamix XML
 
@@ -105,9 +105,10 @@ Dynaria/
 │   ├── model_v11_unified.py     # 阶段一：三面统一联合架构 (TCN + BiGRU + 真实CFG)
 │   ├── model_v04_layout.py      # 阶段二：感知侧板事件级自回归 Transformer
 │   ├── front_features.py        # MERT 线性插值对齐 + 28维乐句自相似与宏观特征
-│   ├── midi_side.py             # ONNX Basic Pitch MIDI 引导与真三连音小节校验
+│   ├── midi_side.py             # ONNX Basic Pitch 旋律/人声/贝斯引导与真三连音校验
+│   ├── hitsound_critic.py       # 虚拟打击音效听审模型（去鬼键 / 错格吸附 / 双证补漏）
 │   ├── side_decode.py           # 三面联合物理约束解码 + MIXER 防放置动态滑轨引擎
-│   ├── onset_refine.py          # 采音精修、乐句双押防复读、正面 CHAIN 与尾杀减负
+│   ├── onset_refine.py          # 采音精修、乐句双押防复读、正面 CHAIN 与黄条防碰撞终审
 │   ├── pattern_grammar.py       # 乐句织体语法规划与 Build-Up 蓄力识别
 │   ├── difficulty_estimator.py  # Reb / Explode 小数定数预测体检模型
 │   └── chart_parser.py          # Dynamix CMap XML 解析器
@@ -115,9 +116,11 @@ Dynaria/
 │   ├── preprocess_v11.py        # V1.1 数据预处理、倍速 BPM 折叠与偏移精确对齐
 │   ├── train_v11_unified.py     # 阶段一三面统一底模训练（含 MERT 去重与黄金盲测）
 │   ├── finetune_v11_giga1415.py # GIGA 14–15 专精微调（含 +1/32 红滑键头）
+│   ├── finetune_v12_unified.py  # V1.2 统一精修（Vocal / Growl / MIXER+PAD 侧板平衡）
+│   ├── train_hitsound_critic.py # 虚拟打击音效听审模型训练脚本
 │   ├── train_v11_layout.py      # 阶段二感知侧板排键 + 侧板碰撞惩罚 DPO 训练
-│   ├── generate_v11.py          # 端到端 V1.1.5 统一推理生成器
-│   └── validate_xml.py          # 生成谱面并发指力/重叠/三明治物理质检脚本
+│   ├── generate_v11.py          # 端到端 V1.2 统一推理生成器
+│   └── validate_xml.py          # 生成谱面并发指力/黄条碰撞/超高速蓝/三明治质检脚本
 ├── configs/                     # 规则配置、排除清单与脱敏 DPO 示例模板
 ├── docs/
 │   └── METHODOLOGY.md           # 面向全音游社区的架构设计与训练方法论白皮书
@@ -128,14 +131,15 @@ Dynaria/
 
 ## 开发说明：盲测基准
 
-使用 v1.1.5 版本测试。
+使用 v1.2.0 版本测试（全部验证集按 MERT 音频指纹严格去重留出）。
 
 | 模型阶段 | 验证集规模（纯盲测） | 核心指标 |
 | :--- | :--- | :--- |
-| **阶段一 通用底模**（`v11_unified_best.pt`） | 176 谱（`±22ms` 严格容差） | 正面 F1 `74.45%`（P `68.6%` / R `81.3%`），并集 F1 `80.14%`，键宽 ±1 `88.35%` |
-| **阶段一 GIGA 14–15 专精**（`v11_unified_giga1415.pt`） | 74 谱（均定数 `14.71`，`±22ms`） | 正面 F1 **`78.13%`**（P `73.4%` / R `83.5%`），并集 F1 **`82.40%`** |
+| **阶段一 通用底模 V1.2**（`v11_unified_best.pt`） | 159 谱（`±22ms` 严格容差） | 正面 F1 **`77.91%`**（P `73.2%` / R `83.3%`），`+1/32` 红滑 F1 **`19.08%`**，MIX+PAD 专属 PAD F1 **`40.45%`** |
+| **阶段一 GIGA 专精 V1.2**（`v11_unified_giga1415.pt`） | 76 谱（Lv.13–16，`±22ms`） | 正面 F1 **`78.47%`**（P **`75.2%`** / R `82.0%`），`+1/32` 红滑 F1 **`18.95%`**，MIX+PAD 专属 PAD 召回 **`63.3%`** |
+| **虚拟打击音效听审**（`v11_hitsound_critic.pt`） | 40 张黄金盲测谱 | 总体准确率 **`95.2%`**，安全去鬼键 P `96.1%`，安全 `±1/48` 错格吸附 P `94.2%` |
 | **阶段二 感知侧板排键**（`v11_layout_best.pt`） | 173 谱 | 左右手准确率 `82.9%`，Chain F1 `99.2%`，DPO 胜率 **`88.1%`**，原生避让率 **`90.1%`** |
-| **实测写谱**（《恶果-consequences-》 / 曲师：Particulate，210 BPM，已获授权） | 对照谱师精修版（`±22ms`） | 全曲 F1 **`82.78%`**（P **`85.61%`** / R `80.14%`），Drop 2A 达 **`93.90%`** |
+| **实测写谱**（《恶果-consequences-》 / 曲师：Particulate，210 BPM，已获授权） | 对照谱师精修版（`±22ms`） | 精准率 **`85.98%`**（F1 `81.12%`），右 PAD **`68` 颗**（与人工谱 `68` 颗持平），黄条体碰撞 `0`、超高速蓝 `0` |
 
 ## 复现与自主训练
 
@@ -164,7 +168,7 @@ python scripts/train_v11_layout.py
 
 本项目定位为**高质量 AI 打底与社区研究框架**，而非完全替代人类谱师。
 
-当前 V1.1.5 存在以下明确局限：
+当前 V1.2.0 存在以下明确局限：
 
 1. **定数区间偏向高难（`Lv.14–15` 为主）**：高质量训练样本高度集中在 `MEGA 13–GIGA 15`，目前仅对 `Lv.14–15` 做了专精微调；`Lv.11–12` 及更低难度因优质样本稀疏，配键克制感与定数稳定度弱于高难区间。
 2. **仅原生支持恒定 BPM 与常规 `4/4` 拍**：预处理与推理网格默认恒定 BPM，暂不支持中途变速（BPM Change）、复杂变拍号（如 `5/4`、`7/8`）及强演出类谱面。

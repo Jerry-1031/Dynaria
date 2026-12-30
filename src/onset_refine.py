@@ -1265,9 +1265,11 @@ def cleanup_chain_sandwiches(
 
     # 2. 按「相邻拍点 + 空间滑轨连续性」追踪真正连贯无打断的红滑键链：
     #    - 绝不跨越中间的蓝键强行连链；
-    #    - 若两颗红键横向瞬间跨屏跳变（|dx| > 1.8）则断开重计，避免异手孤红互相假装连链；
-    #    - 凡是连续连贯红拍数 < min_chain_run（默认3颗，含一切1~2颗「蓝顶红」散红）原地转回蓝 NORMAL，
-    #      严格零增键、零增双押，绝不破坏鼓点层次！
+    #    - 若为极高速 1/32 滑轨（dt_sec < 0.055s，如 210 BPM 下 35.7ms），绝不因某一步排键横跳就把
+    #      35ms 红滑键强行降级成反人类 35ms 蓝 Tap，而是整段保持 CHAIN 并顺滑校正横坐标轨迹！
+    #    - 普通速度下若两颗红键横向瞬间跨屏跳变（|dx| > 1.8）则断开重计；
+    #    - 凡是连续连贯红拍数 < min_chain_run（默认3颗）的普通速度散红原地转回蓝 NORMAL。
+    sec_per_bar = 60.0 / (max(bpm, 60.0) / 4.0)
     gi = 0
     num_g = len(groups)
     while gi < num_g:
@@ -1279,13 +1281,21 @@ def cleanup_chain_sandwiches(
         run_groups = [gi]
         prev_reds = cur_reds
         gj = gi + 1
+        has_fast_32 = False
         while gj < num_g:
             prev_t = evs[groups[gj - 1][0]]["time"]
             cur_t = evs[groups[gj][0]]["time"]
+            dt_bar = cur_t - prev_t
+            dt_sec = dt_bar * sec_per_bar
             next_reds = [evs[k] for k in groups[gj] if evs[k]["type"] == "CHAIN"]
-            if (cur_t - prev_t) <= max_chain_gap_bar and next_reds:
-                # 空间连续性检查：至少有一对前后红键横向距离 <= 1.8（单手可顺滑滑动）
+            if dt_bar <= max_chain_gap_bar and next_reds:
                 min_dx = min(abs(a["pos"] - b["pos"]) for a in prev_reds for b in next_reds)
+                if dt_sec < 0.055:
+                    has_fast_32 = True
+                    run_groups.append(gj)
+                    prev_reds = next_reds
+                    gj += 1
+                    continue
                 if min_dx <= 1.8:
                     run_groups.append(gj)
                     prev_reds = next_reds
@@ -1298,6 +1308,23 @@ def cleanup_chain_sandwiches(
                     if evs[k]["type"] == "CHAIN":
                         evs[k]["type"] = "NORMAL"
                         stats["stray_red_to_blue"] += 1
+        elif has_fast_32:
+            # 极高速 1/32 红滑键链：平滑修复中间任何横跳（保证相邻红键 |dx| <= 0.65，一划到底）
+            flat_reds = [k for g_id in run_groups for k in groups[g_id] if evs[k]["type"] == "CHAIN"]
+            if len(flat_reds) >= 3:
+                x0 = float(evs[flat_reds[0]]["pos"])
+                dir_s = -1.0 if x0 >= 2.2 else 1.0
+                cur_x = x0
+                for k_i in range(1, len(flat_reds)):
+                    nxt = cur_x + dir_s * 0.50
+                    if nxt > 4.0:
+                        dir_s = -1.0
+                        nxt = cur_x + dir_s * 0.50
+                    elif nxt < 0.1:
+                        dir_s = 1.0
+                        nxt = cur_x + dir_s * 0.50
+                    cur_x = float(np.clip(nxt, 0.0, 4.0))
+                    evs[flat_reds[k_i]]["pos"] = round(cur_x, 2)
         gi = gj
 
     # 3. 专项清扫「贴脸静止蓝顶红」：
@@ -1332,7 +1359,59 @@ def cleanup_chain_sandwiches(
                                 stats["stray_red_to_blue"] += 1
                     break
 
-    # 4. 终审收口：按单颗音符时间顺序再扫一遍，确保没有任何同拍混杂/截断残留的 1~2 颗短散红漏网
+    # 4. 终审收口：
+    # 4a) 绝不允许反人类 <52ms（如 210 BPM 1/32 = 35.7ms）连续蓝键 Tap：
+    #     - 连续 >=3 颗极速单拍蓝键：保留首颗蓝锚点，其余转为丝滑红滑键 CHAIN 并理顺横坐标；
+    #     - 仅 2 颗孤立 <52ms 贴脸蓝键（且后一颗为野 1/32 奇拍）：直接剪除该 1/32 鬼蓝。
+    drop_fast_idx = set()
+    gi = 0
+    while gi < num_g:
+        if len(groups[gi]) != 1 or evs[groups[gi][0]]["type"] != "NORMAL":
+            gi += 1
+            continue
+        gj = gi + 1
+        while gj < num_g:
+            if len(groups[gj]) != 1 or evs[groups[gj][0]]["type"] != "NORMAL":
+                break
+            dt_sec = (evs[groups[gj][0]]["time"] - evs[groups[gj - 1][0]]["time"]) * sec_per_bar
+            if dt_sec < 0.052:
+                gj += 1
+            else:
+                break
+        f_len = gj - gi
+        if f_len >= 4:
+            # 保留首颗蓝键起手，后续 >=3 颗全部转为顺滑红滑链（蓝起红滑，绝不留 35ms 蓝键）
+            x0 = float(evs[groups[gi][0]]["pos"])
+            dir_s = -1.0 if x0 >= 2.2 else 1.0
+            cur_x = x0
+            for gk in range(gi + 1, gj):
+                ev_r = evs[groups[gk][0]]
+                ev_r["type"] = "CHAIN"
+                ev_r["wid"] = max(1.1, float(ev_r.get("wid", 1.0)))
+                nxt = cur_x + dir_s * 0.55
+                if nxt > 4.0:
+                    dir_s = -1.0
+                    nxt = cur_x + dir_s * 0.55
+                elif nxt < 0.1:
+                    dir_s = 1.0
+                    nxt = cur_x + dir_s * 0.55
+                cur_x = float(np.clip(nxt, 0.0, 4.0))
+                ev_r["pos"] = round(cur_x, 2)
+        elif f_len in (2, 3):
+            # 2~3 颗 <52ms 超高速蓝键（不足以成红链）：删掉其中非 1/16 正格的野 1/32 奇拍，恢复人手可打的 1/16！
+            for gk in range(gi + 1, gj):
+                idx_k = groups[gk][0]
+                b_val = float(evs[idx_k]["time"])
+                is_on_16 = abs(b_val * 16.0 - round(b_val * 16.0)) < 0.05
+                if not is_on_16:
+                    drop_fast_idx.add(idx_k)
+        gi = gj
+
+    if drop_fast_idx:
+        evs = [e for i_e, e in enumerate(evs) if i_e not in drop_fast_idx]
+        n = len(evs)
+
+    # 4b) 按单颗音符时间顺序再扫一遍，确保没有任何同拍混杂/截断残留的 1~2 颗短散红漏网
     i = 0
     while i < n:
         if evs[i]["type"] != "CHAIN":
@@ -1674,8 +1753,14 @@ def enhance_chain_mechanics_and_climax_relief(
                     if -0.03 <= dt <= 0.095 and abs(float(e["pos"]) - xs[0]) <= 1.25:
                         anchor_x = float(e["pos"])
 
-            if span < 0.65:
-                # 反放置展开：拒绝原地直落放置红
+            if span < 0.65 or (
+                len(cr) >= 6
+                and (
+                    (float(np.percentile(xs, 90) - np.percentile(xs, 10)) < 0.55)
+                    or (float(np.mean(np.abs(np.diff(xs)) < 0.08)) >= 0.72)
+                )
+            ):
+                # 反放置展开：拒绝原地直落放置红（含「前20颗笔直红柱+末尾微跳」伪跨度柱子）
                 stats["front_afk_chains_expanded"] += 1
                 start_x = anchor_x if anchor_x is not None else xs[0]
                 dir_sign = 1.0 if start_x <= 2.4 else -1.0
@@ -1686,11 +1771,19 @@ def enhance_chain_mechanics_and_climax_relief(
                         cd = 1.0 if float(o_cent[st1] - o_cent[st0]) > 0 else -1.0
                         if (cd > 0 and start_x <= 3.3) or (cd < 0 and start_x >= 1.7):
                             dir_sign = cd
-                target_span = min(2.6, max(1.4, 0.42 * len(cr)))
-                end_x = float(np.clip(start_x + dir_sign * target_span, 0.45, 4.55))
-                if abs(end_x - start_x) < 1.1:
-                    end_x = float(np.clip(start_x - dir_sign * target_span, 0.45, 4.55))
-                new_xs = np.linspace(start_x + (0.35 * dir_sign if anchor_x is not None else 0.0), end_x, len(cr))
+                if len(cr) >= 10:
+                    # 长红链（如蓄力长人声/爬升）展开为顺滑大跨度蛇形波浪，拒绝单调直柱
+                    u = np.linspace(0.0, 1.0, len(cr))
+                    cycles = max(1.0, len(cr) / 10.0)
+                    phase = 0.0 if dir_sign > 0 else math.pi
+                    wave = 0.5 - 0.5 * np.cos(2.0 * math.pi * cycles * u + phase)
+                    new_xs = 0.55 + 3.40 * wave
+                else:
+                    target_span = min(2.6, max(1.4, 0.42 * len(cr)))
+                    end_x = float(np.clip(start_x + dir_sign * target_span, 0.45, 4.55))
+                    if abs(end_x - start_x) < 1.1:
+                        end_x = float(np.clip(start_x - dir_sign * target_span, 0.45, 4.55))
+                    new_xs = np.linspace(start_x + (0.35 * dir_sign if anchor_x is not None else 0.0), end_x, len(cr))
                 for k_i, idx in enumerate(cr):
                     evs[idx]["pos"] = round(float(np.clip(new_xs[k_i], 0.40, 4.60)), 2)
                 if anchor_x is not None:
